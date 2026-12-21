@@ -20,7 +20,7 @@ Trade-offs captured during reverse engineering for converting the Traxxas TQi (`
   - Switch **upstream** of the split so turning the radio off disconnects both the ELRS module and ESP32-C3.
 - **USB-C backfeed protection:** Put a **Schottky diode** (or disconnect jumper) between the `5 V` buck and the SuperMini `5V` pin so plugging USB-C into the SuperMini never backfeeds the buck (or vice versa).
 - **Higher Wi-Fi TX power:** Running off the capped `5 V` buck removes `VR1` heat and STM8 ADC ripple limits, so higher TX power (`15–19.5 dBm`) works cleanly during config. The remaining bottleneck is the SuperMini's tiny onboard `3.3 V` LDO (`~300–500 mA` burst): add `47–100 µF` near the `5V`/`GND` pins if you ever see brownout resets during Wi-Fi association, and still prefer **Wi-Fi off / low power while actively driving** next to your 2.4 GHz RC antenna.
-- **2S voltage monitoring:** Since `BAT+` will sit flat at `5.0 V`, route raw 2S `BAT+` through a fresh divider (e.g., `100 kΩ` top + `47 kΩ` bottom → `8.4 V → 2.69 V`, `6.6 V → 2.11 V`) to an unused ADC pin (or the RP2040 ADC if using Option 1).
+- **2S voltage monitoring:** Since `BAT+` sits flat at `5.0 V`, route switched 2S `BAT+` through **`20 kΩ` (high side) + `6.8 kΩ` (low side)** (`1%` metal film) into **`GPIO0` (`ADC1_CH0`)** — `8.4 V → 2.13 V`, `7.4 V → 1.88 V`, `6.6 V → 1.68 V`, `12.6 V (3S-safe) → 3.20 V`, `R_thev = 5.07 kΩ`, `0.31 mA` @ `8.4 V` (`V_bat ≈ V_gpio0 × 3.941`).
 - **RF quietness:** Hold **`PD2` (`CYRF6936 RST`) HIGH** in ELRS-only firmware so the stock 2.4 GHz radio stays off and quiet next to the ELRS antenna.
 - **RF burst decoupling:** Add `100–470 µF` electrolytic + `100 nF` ceramic near the ELRS 2S input; keep buck inductor/switching leads away from the steering/throttle pot wires.
 
@@ -36,7 +36,7 @@ Trade-offs captured during reverse engineering for converting the Traxxas TQi (`
 | `GPIO5` | I²C `SCL` | Shared I²C bus clock |
 | `GPIO4` | STM8 `SWIM` (`PD1`, Header Pin 5) | Kept `INPUT` / Hi-Z until SWIM flasher is implemented |
 | `GPIO3` | STM8 `NRST` (Header Pin 6) | Kept `INPUT` / Hi-Z until SWIM flasher is implemented |
-| `GPIO0` | Spare (`ADC1_CH0`) | Reserved for optional 2S LiPo voltage divider |
+| `GPIO0` | `2S Vbat` (`ADC1_CH0`) | `20 kΩ` (high, switched 2S+) / `6.8 kΩ` (low, GND) → `8.4 V = 2.13 V` (`3S`-safe) |
 | `GPIO2` | Unused | Strapping pin (leave free so boot is never pulled LOW) |
 | `GPIO8` / `GPIO9` | Onboard LED / `BOOT` | Strapping pins (leave free) |
 | `USB-C` | Debug / CLI | Native USB Serial/JTAG (`HWCDC`) |
