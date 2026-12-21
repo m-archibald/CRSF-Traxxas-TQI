@@ -45,6 +45,11 @@ uint8_t CrsfTx::crc8DvbS2(const uint8_t *data, size_t len) {
     return c;
 }
 
+uint16_t CrsfTx::txPowerMw(uint8_t idx) {
+    static constexpr uint16_t MAP[9] = { 0, 10, 25, 100, 500, 1000, 2000, 250, 50 };
+    return (idx < 9) ? MAP[idx] : 0;
+}
+
 uint16_t CrsfTx::normToCrsf(int16_t norm) {
     if (norm < -1000) norm = -1000;
     if (norm >  1000) norm =  1000;
@@ -130,6 +135,12 @@ void CrsfTx::end() {
     _stats.sync_locked   = false;
     _stats.tx_suppressed = false;
     _stats.link.valid    = false;
+    _stats.batt.valid    = false;
+    _stats.gps.valid     = false;
+    _stats.att.valid     = false;
+    _stats.fmode.valid   = false;
+    _stats.vario.valid   = false;
+    _stats.vario.alt_valid = false;
     _rx_pos              = 0;
     _rx_exp              = 0;
 }
@@ -192,6 +203,7 @@ void CrsfTx::handleRxFrame(const uint8_t *frame, uint8_t len) {
     _stats.rx_frames++;
     const uint8_t type = frame[2];
 
+    const uint32_t now_ms = millis();
     if (type == CrsfProto::TYPE_LINK_STATS && len >= 14) {
         const uint8_t *p = frame + 3;
         _stats.link.valid          = true;
@@ -205,7 +217,65 @@ void CrsfTx::handleRxFrame(const uint8_t *frame, uint8_t len) {
         _stats.link.downlink_rssi  = p[7];
         _stats.link.downlink_lq    = p[8];
         _stats.link.downlink_snr   = static_cast<int8_t>(p[9]);
-        _stats.link.last_rx_ms     = millis();
+        _stats.link.last_rx_ms     = now_ms;
+    } else if (type == CrsfProto::TYPE_BATTERY && len >= 12) {
+        const uint8_t *p = frame + 3;
+        _stats.batt.valid         = true;
+        _stats.batt.voltage_dv    = static_cast<uint16_t>((uint16_t(p[0]) << 8) | p[1]);
+        _stats.batt.current_da    = static_cast<uint16_t>((uint16_t(p[2]) << 8) | p[3]);
+        _stats.batt.capacity_mah  = (uint32_t(p[4]) << 16) | (uint32_t(p[5]) << 8) | p[6];
+        _stats.batt.remaining_pct = p[7];
+        _stats.batt.last_rx_ms    = now_ms;
+    } else if (type == CrsfProto::TYPE_GPS && len >= 19) {
+        const uint8_t *p = frame + 3;
+        _stats.gps.valid        = true;
+        _stats.gps.lat_e7       = static_cast<int32_t>((uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]);
+        _stats.gps.lon_e7       = static_cast<int32_t>((uint32_t(p[4]) << 24) | (uint32_t(p[5]) << 16) | (uint32_t(p[6]) << 8) | p[7]);
+        _stats.gps.speed_dkmh   = static_cast<uint16_t>((uint16_t(p[8]) << 8) | p[9]);
+        _stats.gps.heading_cdeg = static_cast<uint16_t>((uint16_t(p[10]) << 8) | p[11]);
+        const uint16_t alt_raw  = static_cast<uint16_t>((uint16_t(p[12]) << 8) | p[13]);
+        _stats.gps.alt_m        = static_cast<int16_t>(int32_t(alt_raw) - 1000);
+        _stats.gps.sats         = p[14];
+        _stats.gps.last_rx_ms   = now_ms;
+    } else if (type == CrsfProto::TYPE_ATTITUDE && len >= 10) {
+        const uint8_t *p = frame + 3;
+        const int16_t pitch_r = static_cast<int16_t>((uint16_t(p[0]) << 8) | p[1]);
+        const int16_t roll_r  = static_cast<int16_t>((uint16_t(p[2]) << 8) | p[3]);
+        const int16_t yaw_r   = static_cast<int16_t>((uint16_t(p[4]) << 8) | p[5]);
+        // CRSF sends radians * 10000; convert to tenths of a degree (0.1 deg)
+        constexpr float RAD10K_TO_DDEG = 57.2957795f / 1000.0f;
+        _stats.att.valid      = true;
+        _stats.att.pitch_ddeg = static_cast<int16_t>(pitch_r * RAD10K_TO_DDEG);
+        _stats.att.roll_ddeg  = static_cast<int16_t>(roll_r  * RAD10K_TO_DDEG);
+        _stats.att.yaw_ddeg   = static_cast<int16_t>(yaw_r   * RAD10K_TO_DDEG);
+        _stats.att.last_rx_ms = now_ms;
+    } else if (type == CrsfProto::TYPE_FLIGHT_MODE && len >= 5) {
+        const uint8_t pay_len = static_cast<uint8_t>(len - 4);
+        size_t n = 0;
+        for (uint8_t i = 0; i < pay_len && n < sizeof(_stats.fmode.mode) - 1; ++i) {
+            char c = static_cast<char>(frame[3 + i]);
+            if (c == '\0') break;
+            if (c >= 0x20 && c <= 0x7E) _stats.fmode.mode[n++] = c;
+        }
+        _stats.fmode.mode[n]    = '\0';
+        _stats.fmode.valid      = (n > 0);
+        _stats.fmode.last_rx_ms = now_ms;
+    } else if (type == CrsfProto::TYPE_VARIO && len >= 6) {
+        const uint8_t *p = frame + 3;
+        _stats.vario.valid      = true;
+        _stats.vario.vspeed_cms = static_cast<int16_t>((uint16_t(p[0]) << 8) | p[1]);
+        _stats.vario.last_rx_ms = now_ms;
+    } else if (type == CrsfProto::TYPE_BARO_ALT && len >= 6) {
+        const uint8_t *p = frame + 3;
+        const uint16_t raw = static_cast<uint16_t>((uint16_t(p[0]) << 8) | p[1]);
+        // CRSF 0x09: MSB=0 -> (raw - 10000) decimeters; MSB=1 -> (raw & 0x7FFF) meters
+        if (raw & 0x8000u) {
+            _stats.vario.baro_alt_dm = static_cast<int16_t>(int32_t(raw & 0x7FFFu) * 10);
+        } else {
+            _stats.vario.baro_alt_dm = static_cast<int16_t>(int32_t(raw) - 10000);
+        }
+        _stats.vario.alt_valid   = true;
+        _stats.vario.last_alt_ms = now_ms;
     } else if (type == CrsfProto::TYPE_RADIO_ID && len >= 15 &&
                frame[5] == CrsfProto::SUBCMD_TIMING) {
         // EdgeTX OPENTX_SYNC / CRSFShot: big-endian 100 ns ticks
@@ -260,6 +330,24 @@ void CrsfTx::update(const MixerOutputs &out) {
 
     if (_stats.link.valid && (now_ms - _stats.link.last_rx_ms > 2000)) {
         _stats.link.valid = false;
+    }
+    if (_stats.batt.valid && (now_ms - _stats.batt.last_rx_ms > 5000)) {
+        _stats.batt.valid = false;
+    }
+    if (_stats.gps.valid && (now_ms - _stats.gps.last_rx_ms > 5000)) {
+        _stats.gps.valid = false;
+    }
+    if (_stats.att.valid && (now_ms - _stats.att.last_rx_ms > 2000)) {
+        _stats.att.valid = false;
+    }
+    if (_stats.fmode.valid && (now_ms - _stats.fmode.last_rx_ms > 5000)) {
+        _stats.fmode.valid = false;
+    }
+    if (_stats.vario.valid && (now_ms - _stats.vario.last_rx_ms > 3000)) {
+        _stats.vario.valid = false;
+    }
+    if (_stats.vario.alt_valid && (now_ms - _stats.vario.last_alt_ms > 5000)) {
+        _stats.vario.alt_valid = false;
     }
 
     _stats.tx_suppressed = out.tx_suppress;

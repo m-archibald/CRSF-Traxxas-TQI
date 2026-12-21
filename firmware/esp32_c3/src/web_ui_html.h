@@ -429,12 +429,12 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
 
 <script>
 const SRCS = [
-  'NONE','ST','TH','TR','FN','SW','MENU (UI reserved)','SET (UI reserved)','MAX',
+  'NONE','ST','TH','TR','FN','SW','MAX',
   'MPU_X (hook)','MPU_Y (hook)','MPU_Z (hook)','MPU_GX (hook)','MPU_GY (hook)','MPU_GZ (hook)'
 ];
-const SRC_SHORT = ['NONE','ST','TH','TR','FN','SW','MENU','SET','MAX','MPUX','MPUY','MPUZ','GYRX','GYRY','GYRZ'];
+const SRC_SHORT = ['NONE','ST','TH','TR','FN','SW','MAX','MPUX','MPUY','MPUZ','GYRX','GYRY','GYRZ'];
 const OPS   = ['+','×','='];
-const GATES = ['ALWAYS','SW=ON','SW=OFF','MENU','SET'];
+const GATES = ['ALWAYS','SW=ON','SW=OFF'];
 const MODS  = [
   { id:0, title:'None (Disabled / Scanner Only)', desc:'CYRF6936 held in reset. 8 ch bench preview, full ~8.3 kHz telemetry.' },
   { id:1, title:'Traxxas CYRF6936 (Internal)',    desc:'TQ1 = 4 ch, TQ2/TQi = 6 ch. ACK-paced sync of Cal + Mixes. Bind via WebUI or OLED.' },
@@ -598,8 +598,6 @@ function gateActive(gate){
   if(!STATE) return true;
   if(gate===1) return STATE.btns[0]===1;
   if(gate===2) return STATE.btns[0]===0;
-  if(gate===3) return STATE.btns[1]===1;
-  if(gate===4) return STATE.btns[2]===1;
   return true;
 }
 function renderMixList(){
@@ -626,7 +624,7 @@ function renderMixList(){
       grp.append(el('div',{style:'font-size:11px;color:var(--mut);padding:2px 4px'}, '(no mix — neutral 1500 µs)'));
     }
     lines.forEach(({m,i})=>{
-      if(m.src>=9) usesMpu = true;
+      if(m.src>=7) usesMpu = true;
       const on = gateActive(m.gate);
       const ln = el('div',{class:'mixline '+(on?'on':'off'), onclick:()=>openMixModal(i)},
         el('span',{class:'opb'}, OPS[m.op]||'+'),
@@ -681,10 +679,7 @@ function initModalSelects(){
   const mc = document.getElementById('mxCh');
   const ms = document.getElementById('mxSrc');
   for(let i=0;i<16;i++) mc.append(el('option',{value:i},`CH${i+1}`));
-  SRCS.forEach((s,i)=>{
-    if(i===6 || i===7) return; // MENU & SET are reserved for OLED UI navigation
-    ms.append(el('option',{value:i},s));
-  });
+  SRCS.forEach((s,i)=>ms.append(el('option',{value:i},s)));
 }
 function openMixModal(idx, defCh=0){
   editIdx = idx;
@@ -991,7 +986,9 @@ function renderLive(){
   }
   const clb = document.getElementById('crsfLinkBadge');
   if(clb){
-    clb.textContent = STATE.crsf_link ? `LQ ${STATE.crsf_lq}% • -${STATE.crsf_rssi}dBm` : 'LQ --';
+    const extra = STATE.vb_ok ? ` • ${(STATE.vb_dv/10).toFixed(1)}V` : '';
+    const fm = STATE.fm ? ` • ${STATE.fm}` : '';
+    clb.textContent = STATE.crsf_link ? `LQ ${STATE.crsf_lq}% • -${STATE.crsf_rssi}dBm${extra}${fm}` : 'LQ --';
     clb.className = 'pill ' + (STATE.crsf_link ? 'acc' : '');
   }
   const wMode = STATE.wifi_mode || 'ap';

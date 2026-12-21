@@ -49,6 +49,11 @@ label.chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:va
       <button onclick="setScr(1)" id="sc1">STICKS</button>
       <button onclick="setScr(2)" id="sc2">TELEM</button>
       <button onclick="setScr(3)" id="sc3">MODELS</button>
+      <button onclick="setTp(0)" id="tp0">LINK</button>
+      <button onclick="setTp(1)" id="tp1">HUD</button>
+      <button onclick="setTp(2)" id="tp2">BATT</button>
+      <button onclick="setTp(3)" id="tp3">GPS</button>
+      <button onclick="setTp(4)" id="tp4">MODE</button>
       <button onclick="resetAll()">Reset</button>
     </div>
   </div>
@@ -139,6 +144,26 @@ label.chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:va
         <label class="chk"><input type="checkbox" id="stmHb" checked> STM8 HB</label>
       </div>
     </div>
+
+    <div class="card">
+      <h2>CRSF Vehicle Telemetry (SET cycles TELEM)</h2>
+      <div class="sl"><span>Roll (°)</span><input id="roll" type="range" min="-60" max="60" value="12"><span id="rollV">12°</span></div>
+      <div class="sl"><span>Pitch (°)</span><input id="pitch" type="range" min="-45" max="45" value="-5"><span id="pitchV">-5°</span></div>
+      <div class="sl"><span>Drn Batt</span><input id="vbatt" type="range" min="90" max="260" value="164"><span id="vbattV">16.4V</span></div>
+      <div class="sl"><span>Current</span><input id="vcurr" type="range" min="0" max="800" value="142"><span id="vcurrV">14.2A</span></div>
+      <div class="row" style="justify-content:flex-start;margin-top:6px">
+        <select id="fmode">
+          <option value="ANGLE" selected>ANGLE</option>
+          <option value="ACRO">ACRO</option>
+          <option value="HORIZON">HORIZON</option>
+          <option value="LOITER">LOITER</option>
+          <option value="RTL">RTL</option>
+        </select>
+        <input id="gpsSats" type="number" min="0" max="32" value="14" style="width:56px" title="Sats">
+        <input id="gpsAlt" type="number" min="-50" max="2000" value="125" style="width:68px" title="Alt m">
+        <button onclick="setScr(2);setTp(1)">Open HUD</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -170,6 +195,10 @@ function centerSticks(){
 }
 async function setScr(n){
   await fetch('/api/screen',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({screen:n})});
+}
+async function setTp(n){
+  await fetch('/api/screen',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({screen:2})});
+  await fetch('/api/telem_page',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tp:n})});
 }
 async function resetAll(){
   await fetch('/api/reset',{method:'POST'});
@@ -231,6 +260,10 @@ async function tick(){
   });
   document.getElementById('lqV').textContent = document.getElementById('lq').value+'%';
   document.getElementById('rssiV').textContent = '-'+document.getElementById('rssi').value+'dB';
+  document.getElementById('rollV').textContent = document.getElementById('roll').value+'°';
+  document.getElementById('pitchV').textContent = document.getElementById('pitch').value+'°';
+  document.getElementById('vbattV').textContent = (+document.getElementById('vbatt').value/10).toFixed(1)+'V';
+  document.getElementById('vcurrV').textContent = (+document.getElementById('vcurr').value/10).toFixed(1)+'A';
 
   const rfVal = document.getElementById('rfMod').value.split(':');
   const h = +document.getElementById('panelH').value;
@@ -257,6 +290,13 @@ async function tick(){
     crsf_rssi: +document.getElementById('rssi').value,
     crsf_baud: +document.getElementById('crsfBaud').value,
     crsf_rate: +document.getElementById('crsfRate').value,
+    roll: +document.getElementById('roll').value,
+    pitch: +document.getElementById('pitch').value,
+    vbatt_dv: +document.getElementById('vbatt').value,
+    vbatt_da: +document.getElementById('vcurr').value,
+    fmode: document.getElementById('fmode').value,
+    gps_sats: +document.getElementById('gpsSats').value,
+    gps_alt: +document.getElementById('gpsAlt').value,
     stm_hb: document.getElementById('stmHb').checked,
   };
   try{
@@ -268,8 +308,11 @@ async function tick(){
       cb.checked = !cb.checked;
     }
     drawFb(d.fb, h);
-    document.getElementById('metaPill').textContent = `128×${h} • ${d.alert?'LOW BAT ALERT':SCR_NAMES[d.screen]||'?'} • M${activeModel+1}`;
+    const tpNames = ['LINK','HUD','BATT','GPS','MODE'];
+    const scrLbl = d.screen===2 ? `TELEM:${tpNames[d.telem_page||0]}` : (SCR_NAMES[d.screen]||'?');
+    document.getElementById('metaPill').textContent = `128×${h} • ${d.alert?'LOW BAT ALERT':scrLbl} • M${activeModel+1}`;
     for(let i=0;i<4;i++) document.getElementById('sc'+i).className = (!d.alert && d.screen===i) ? 'act' : '';
+    for(let i=0;i<5;i++) document.getElementById('tp'+i).className = (!d.alert && d.screen===2 && d.telem_page===i) ? 'act' : '';
   }catch(e){}
   setTimeout(tick, 65);
 }

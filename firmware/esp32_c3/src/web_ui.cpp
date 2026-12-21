@@ -314,7 +314,7 @@ void TqiWebUi::handleGetState() {
     wip_s = wip_buf;
     const int32_t wrssi = (_wifi_state == WIFI_STATE_STA_OK) ? WiFi.RSSI() : 0;
 
-    char buf[1280];
+    char buf[1600];
     int n = snprintf(buf, sizeof(buf),
         "{\"fresh\":%s,\"hb\":%s,\"hz\":%.1f,\"ok\":%lu,\"drops\":%lu,\"crc\":%lu,"
         "\"raw\":[%u,%u,%u,%u],\"btns\":[%d,%d,%d],\"max_ch\":%u,"
@@ -344,7 +344,10 @@ void TqiWebUi::handleGetState() {
         "\"sync_q\":%u,\"sync_ok\":%lu,\"sync_err\":%lu,"
         "\"crsf\":%s,\"crsf_baud\":%lu,\"crsf_rate\":%u,\"crsf_sync\":%s,"
         "\"crsf_int\":%lu,\"crsf_off\":%ld,\"crsf_sup\":%s,\"crsf_tx\":%lu,"
-        "\"crsf_rx\":%lu,\"crsf_link\":%s,\"crsf_lq\":%u,\"crsf_rssi\":%u}",
+        "\"crsf_rx\":%lu,\"crsf_link\":%s,\"crsf_lq\":%u,\"crsf_rssi\":%u,\"crsf_snr\":%d,\"crsf_dl_lq\":%u,\"crsf_pwr\":%u,"
+        "\"vb_ok\":%s,\"vb_dv\":%u,\"vb_da\":%u,\"vb_mah\":%lu,\"vb_pct\":%u,"
+        "\"gps_ok\":%s,\"gps_lat\":%ld,\"gps_lon\":%ld,\"gps_spd\":%u,\"gps_hdg\":%u,\"gps_alt\":%d,\"gps_sat\":%u,"
+        "\"att_ok\":%s,\"att_r\":%d,\"att_p\":%d,\"att_y\":%d,\"fm\":\"%s\",\"vario\":%d}",
         _out.thr_mode, _out.thr_safe ? "true" : "false",
         s.fw_major, s.fw_minor, TQI_ESP_FW_VERSION,
         s.optbl_en() ? "true" : "false",
@@ -372,7 +375,16 @@ void TqiWebUi::handleGetState() {
         cs.tx_suppressed ? "true" : "false", cs.tx_frames,
         cs.rx_frames, cs.link.valid ? "true" : "false",
         cs.link.valid ? cs.link.uplink_lq : 0,
-        cs.link.valid ? cs.link.uplink_rssi_1 : 0);
+        cs.link.valid ? cs.link.uplink_rssi_1 : 0,
+        cs.link.valid ? cs.link.uplink_snr : 0,
+        cs.link.valid ? cs.link.downlink_lq : 0,
+        cs.link.valid ? CrsfTx::txPowerMw(cs.link.tx_power) : 0,
+        cs.batt.valid ? "true" : "false", cs.batt.voltage_dv, cs.batt.current_da,
+        static_cast<unsigned long>(cs.batt.capacity_mah), cs.batt.remaining_pct,
+        cs.gps.valid ? "true" : "false", static_cast<long>(cs.gps.lat_e7), static_cast<long>(cs.gps.lon_e7),
+        cs.gps.speed_dkmh, cs.gps.heading_cdeg, cs.gps.alt_m, cs.gps.sats,
+        cs.att.valid ? "true" : "false", cs.att.roll_ddeg, cs.att.pitch_ddeg, cs.att.yaw_ddeg,
+        cs.fmode.valid ? cs.fmode.mode : "", cs.vario.valid ? cs.vario.vspeed_cms : 0);
 
     _server.send(200, "application/json", buf);
 }
@@ -556,7 +568,7 @@ void TqiWebUi::handleMixSave() {
     jsonGetStr(body, "name", name, sizeof(name));
 
     if (ch < 0 || ch >= NUM_OUTPUT_CH || src < 0 || src >= SRC_COUNT ||
-        op < 0 || op > OP_REPLACE || gate < 0 || gate > GATE_SET ||
+        op < 0 || op > OP_REPLACE || gate < 0 || gate > GATE_SW_OFF ||
         wt < -100 || wt > 100 || off < -100 || off > 100 || expo < -100 || expo > 100) {
         return sendJsonErr(400, "Mix value out of range");
     }

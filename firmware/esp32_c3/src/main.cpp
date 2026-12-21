@@ -64,11 +64,42 @@ static void populateOledState(OledState &os) {
     os.crsf_link    = cs.link.valid ? 1 : 0;
     os.crsf_lq      = cs.link.valid ? cs.link.uplink_lq : 0;
     os.crsf_rssi    = cs.link.valid ? cs.link.uplink_rssi_1 : 0;
+    os.crsf_snr     = cs.link.valid ? cs.link.uplink_snr : 0;
+    os.crsf_dl_lq   = cs.link.valid ? cs.link.downlink_lq : 0;
+    os.crsf_pwr_mw  = cs.link.valid ? CrsfTx::txPowerMw(cs.link.tx_power) : 0;
     os.crsf_baud    = cs.baud;
     os.crsf_rate_hz = cs.eff_rate_hz;
     os.crsf_locked  = cs.sync_locked ? 1 : 0;
     os.crsf_sup     = cs.tx_suppressed ? 1 : 0;
     os.crsf_tx      = cs.tx_frames;
+
+    os.vbatt_valid    = cs.batt.valid ? 1 : 0;
+    os.vbatt_dv       = cs.batt.voltage_dv;
+    os.vbatt_da       = cs.batt.current_da;
+    os.vbatt_mah      = cs.batt.capacity_mah;
+    os.vbatt_pct      = cs.batt.remaining_pct;
+
+    os.gps_valid      = cs.gps.valid ? 1 : 0;
+    os.gps_lat_e7     = cs.gps.lat_e7;
+    os.gps_lon_e7     = cs.gps.lon_e7;
+    os.gps_spd_dkmh   = cs.gps.speed_dkmh;
+    os.gps_hdg_cdeg   = cs.gps.heading_cdeg;
+    os.gps_alt_m      = cs.gps.alt_m;
+    os.gps_sats       = cs.gps.sats;
+
+    os.att_valid      = cs.att.valid ? 1 : 0;
+    os.att_pitch_ddeg = cs.att.pitch_ddeg;
+    os.att_roll_ddeg  = cs.att.roll_ddeg;
+    os.att_yaw_ddeg   = cs.att.yaw_ddeg;
+
+    os.fm_valid       = cs.fmode.valid ? 1 : 0;
+    strncpy(os.flight_mode, cs.fmode.mode, sizeof(os.flight_mode) - 1);
+    os.flight_mode[sizeof(os.flight_mode) - 1] = '\0';
+
+    os.vario_valid    = cs.vario.valid ? 1 : 0;
+    os.vario_cms      = cs.vario.vspeed_cms;
+    os.baro_alt_valid = cs.vario.alt_valid ? 1 : 0;
+    os.baro_alt_dm    = cs.vario.baro_alt_dm;
 
     const auto ws = web.wifiState();
     os.wifi_sta = (ws == TqiWebUi::WIFI_STATE_STA_OK) ? 1

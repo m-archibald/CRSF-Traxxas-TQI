@@ -23,17 +23,15 @@ enum MixSrc : uint8_t {
     SRC_TR     = 3,  // Steering trim pot (PB1)
     SRC_FN     = 4,  // Function knob (PB3)
     SRC_SW     = 5,  // Rocker switch (PB6: -100% / +100%)
-    SRC_MENU   = 6,  // Menu button (PA6: -100% / +100%)
-    SRC_SET    = 7,  // Set button (PB7: -100% / +100%)
-    SRC_MAX    = 8,  // Fixed +100%
+    SRC_MAX    = 6,  // Fixed +100%
     // MPU-6050 hooks (not sampled yet — return 0 until IMU driver is added)
-    SRC_MPU_X  = 9,
-    SRC_MPU_Y  = 10,
-    SRC_MPU_Z  = 11,
-    SRC_MPU_GX = 12,
-    SRC_MPU_GY = 13,
-    SRC_MPU_GZ = 14,
-    SRC_COUNT  = 15,
+    SRC_MPU_X  = 7,
+    SRC_MPU_Y  = 8,
+    SRC_MPU_Z  = 9,
+    SRC_MPU_GX = 10,
+    SRC_MPU_GY = 11,
+    SRC_MPU_GZ = 12,
+    SRC_COUNT  = 13,
 };
 
 enum ModelModule : uint8_t {
@@ -52,8 +50,6 @@ enum MixGate : uint8_t {
     GATE_ALWAYS   = 0,
     GATE_SW_ON    = 1,
     GATE_SW_OFF   = 2,
-    GATE_MENU     = 3,
-    GATE_SET      = 4,
 };
 
 struct InputCal {

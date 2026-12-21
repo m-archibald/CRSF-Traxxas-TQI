@@ -53,13 +53,44 @@ struct OledState {
     // ELRS / CRSF telemetry
     uint8_t  crsf_active;
     uint8_t  crsf_link;
-    uint8_t  crsf_lq;       // 0..100
+    uint8_t  crsf_lq;       // 0..100 %
     uint8_t  crsf_rssi;     // positive dBm magnitude (e.g. 48 -> -48 dBm)
+    int8_t   crsf_snr;      // dB
+    uint8_t  crsf_dl_lq;    // downlink LQ %
+    uint16_t crsf_pwr_mw;   // TX power in mW
     uint32_t crsf_baud;
     uint16_t crsf_rate_hz;
     uint8_t  crsf_locked;
     uint8_t  crsf_sup;      // failsafe suppressed (No Pulses)
     uint32_t crsf_tx;
+
+    // Vehicle CRSF telemetry (0x08 / 0x02 / 0x1E / 0x21 / 0x07 / 0x09)
+    uint8_t  vbatt_valid;
+    uint16_t vbatt_dv;      // 0.1 V (e.g. 164 -> 16.4 V)
+    uint16_t vbatt_da;      // 0.1 A (e.g. 142 -> 14.2 A)
+    uint32_t vbatt_mah;     // consumed mAh
+    uint8_t  vbatt_pct;     // 0..100 %
+
+    uint8_t  gps_valid;
+    int32_t  gps_lat_e7;    // degrees * 1e7
+    int32_t  gps_lon_e7;    // degrees * 1e7
+    uint16_t gps_spd_dkmh;  // 0.1 km/h
+    uint16_t gps_hdg_cdeg;  // 0.01 deg
+    int16_t  gps_alt_m;     // meters
+    uint8_t  gps_sats;
+
+    uint8_t  att_valid;
+    int16_t  att_pitch_ddeg; // 0.1 deg
+    int16_t  att_roll_ddeg;  // 0.1 deg
+    int16_t  att_yaw_ddeg;   // 0.1 deg
+
+    uint8_t  fm_valid;
+    char     flight_mode[16];
+
+    uint8_t  vario_valid;
+    int16_t  vario_cms;      // cm/s
+    uint8_t  baro_alt_valid;
+    int16_t  baro_alt_dm;    // 0.1 m
 
     // Wi-Fi status
     uint8_t  wifi_sta;      // 0=AP, 1=STA connected, 2=connecting, 3=AP fallback
@@ -71,6 +102,15 @@ enum OledScreen : uint8_t {
     OLED_SCR_TELEM,
     OLED_SCR_MODELS,
     OLED_SCR_COUNT
+};
+
+enum OledTelemPage : uint8_t {
+    OLED_TP_LINK = 0,
+    OLED_TP_HUD,
+    OLED_TP_BATT,
+    OLED_TP_GPS,
+    OLED_TP_FLIGHT,
+    OLED_TP_COUNT
 };
 
 class OledUi {
@@ -89,7 +129,9 @@ public:
     void update(const OledState &st, int8_t *selected_model = nullptr, bool *bind_toggle = nullptr);
 
     void setScreen(uint8_t scr);
+    void setTelemPage(uint8_t tp);
     uint8_t screen() const { return _screen; }
+    uint8_t telemPage() const { return _telem_page; }
     uint8_t cursor() const { return _cursor; }
     bool    alertShowing() const { return _alert_showing; }
     const uint8_t *framebuffer() const { return _fb; }
@@ -117,6 +159,7 @@ private:
     int  drawTextRight(int right_x, int y, const char *s, bool on = true);
     int  drawBigText(int x, int y, const char *s, bool on = true); // 2x scale 5x7
     int  drawMiniText(int x, int y, const char *s, bool on = true); // 3x5 compact
+    void line(int x0, int y0, int x1, int y1, bool on = true);
     void drawBarCenter(int x, int y, int w, int h, int16_t norm);
     void drawBarLeft(int x, int y, int w, int h, int pct);
     void drawBattery(int x, int y, uint8_t pct, bool usb, bool warn);
@@ -132,6 +175,7 @@ private:
     uint8_t    _fb[FB_SIZE]{};
     uint8_t    _h            = 32;
     uint8_t    _screen       = OLED_SCR_HOME;
+    uint8_t    _telem_page   = OLED_TP_LINK;
     uint8_t    _cursor       = 0;
     uint8_t    _scroll       = 0;
     bool       _alert_showing = false;

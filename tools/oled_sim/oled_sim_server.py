@@ -60,11 +60,36 @@ class OledState(ctypes.Structure):
         ("crsf_link", ctypes.c_uint8),
         ("crsf_lq", ctypes.c_uint8),
         ("crsf_rssi", ctypes.c_uint8),
+        ("crsf_snr", ctypes.c_int8),
+        ("crsf_dl_lq", ctypes.c_uint8),
+        ("crsf_pwr_mw", ctypes.c_uint16),
         ("crsf_baud", ctypes.c_uint32),
         ("crsf_rate_hz", ctypes.c_uint16),
         ("crsf_locked", ctypes.c_uint8),
         ("crsf_sup", ctypes.c_uint8),
         ("crsf_tx", ctypes.c_uint32),
+        ("vbatt_valid", ctypes.c_uint8),
+        ("vbatt_dv", ctypes.c_uint16),
+        ("vbatt_da", ctypes.c_uint16),
+        ("vbatt_mah", ctypes.c_uint32),
+        ("vbatt_pct", ctypes.c_uint8),
+        ("gps_valid", ctypes.c_uint8),
+        ("gps_lat_e7", ctypes.c_int32),
+        ("gps_lon_e7", ctypes.c_int32),
+        ("gps_spd_dkmh", ctypes.c_uint16),
+        ("gps_hdg_cdeg", ctypes.c_uint16),
+        ("gps_alt_m", ctypes.c_int16),
+        ("gps_sats", ctypes.c_uint8),
+        ("att_valid", ctypes.c_uint8),
+        ("att_pitch_ddeg", ctypes.c_int16),
+        ("att_roll_ddeg", ctypes.c_int16),
+        ("att_yaw_ddeg", ctypes.c_int16),
+        ("fm_valid", ctypes.c_uint8),
+        ("flight_mode", ctypes.c_char * 16),
+        ("vario_valid", ctypes.c_uint8),
+        ("vario_cms", ctypes.c_int16),
+        ("baro_alt_valid", ctypes.c_uint8),
+        ("baro_alt_dm", ctypes.c_int16),
         ("wifi_sta", ctypes.c_uint8),
     ]
 
@@ -100,9 +125,11 @@ build_lib()
 LIB = ctypes.CDLL(SO_PATH)
 LIB.sim_reset.restype = None
 LIB.sim_set_screen.argtypes = [ctypes.c_uint8]
+LIB.sim_set_telem_page.argtypes = [ctypes.c_uint8]
 LIB.sim_update.argtypes = [
     ctypes.POINTER(OledState),
     ctypes.POINTER(ctypes.c_uint8),
+    ctypes.POINTER(ctypes.c_int),
     ctypes.POINTER(ctypes.c_int),
     ctypes.POINTER(ctypes.c_int),
     ctypes.POINTER(ctypes.c_int),
@@ -176,11 +203,42 @@ def render_frame(req: dict) -> dict:
     st.crsf_link = 1 if req.get("crsf_link", True) else 0
     st.crsf_lq = int(req.get("crsf_lq", 99))
     st.crsf_rssi = int(req.get("crsf_rssi", 48))
+    st.crsf_snr = int(req.get("crsf_snr", 8))
+    st.crsf_dl_lq = int(req.get("crsf_dl_lq", 98))
+    st.crsf_pwr_mw = int(req.get("crsf_pwr_mw", 100))
     st.crsf_baud = int(req.get("crsf_baud", 921600))
     st.crsf_rate_hz = int(req.get("crsf_rate", 500))
     st.crsf_locked = 1 if req.get("crsf_locked", True) else 0
     st.crsf_sup = 1 if req.get("crsf_sup", False) else 0
     st.crsf_tx = int(req.get("crsf_tx", 14280))
+
+    st.vbatt_valid = 1 if req.get("vbatt_valid", True) else 0
+    st.vbatt_dv = int(req.get("vbatt_dv", 164))
+    st.vbatt_da = int(req.get("vbatt_da", 142))
+    st.vbatt_mah = int(req.get("vbatt_mah", 1240))
+    st.vbatt_pct = int(req.get("vbatt_pct", 68))
+
+    st.gps_valid = 1 if req.get("gps_valid", True) else 0
+    st.gps_lat_e7 = int(float(req.get("gps_lat", 37.77492)) * 1e7)
+    st.gps_lon_e7 = int(float(req.get("gps_lon", -122.41942)) * 1e7)
+    st.gps_spd_dkmh = int(req.get("gps_spd", 42)) * 10
+    st.gps_hdg_cdeg = int(req.get("gps_hdg", 274)) * 100
+    st.gps_alt_m = int(req.get("gps_alt", 125))
+    st.gps_sats = int(req.get("gps_sats", 14))
+
+    st.att_valid = 1 if req.get("att_valid", True) else 0
+    st.att_roll_ddeg = int(req.get("roll", 12)) * 10
+    st.att_pitch_ddeg = int(req.get("pitch", -5)) * 10
+    st.att_yaw_ddeg = int(req.get("gps_hdg", 274)) * 10
+
+    fm = str(req.get("fmode", "ANGLE"))[:15]
+    st.fm_valid = 1 if fm else 0
+    st.flight_mode = fm.encode("ascii", errors="ignore")
+
+    st.vario_valid = 1 if req.get("vario_valid", True) else 0
+    st.vario_cms = int(float(req.get("vario", 1.4)) * 100)
+    st.baro_alt_valid = 1 if req.get("gps_valid", True) else 0
+    st.baro_alt_dm = int(req.get("gps_alt", 125)) * 10
     st.wifi_sta = int(req.get("wifi_sta", 1))
 
     fb = (ctypes.c_uint8 * 1024)()
@@ -188,11 +246,13 @@ def render_frame(req: dict) -> dict:
     out_cur = ctypes.c_int(0)
     out_alert = ctypes.c_int(0)
     out_bind_tog = ctypes.c_int(0)
-    sel = LIB.sim_update(ctypes.byref(st), fb, ctypes.byref(out_scr), ctypes.byref(out_cur), ctypes.byref(out_alert), ctypes.byref(out_bind_tog))
+    out_tp = ctypes.c_int(0)
+    sel = LIB.sim_update(ctypes.byref(st), fb, ctypes.byref(out_scr), ctypes.byref(out_cur), ctypes.byref(out_alert), ctypes.byref(out_bind_tog), ctypes.byref(out_tp))
 
     return {
         "fb": list(fb),
         "screen": out_scr.value,
+        "telem_page": out_tp.value,
         "cursor": out_cur.value,
         "alert": out_alert.value,
         "bind_toggle": out_bind_tog.value,
@@ -221,6 +281,9 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n) or b"{}")
         if self.path == "/api/screen":
             LIB.sim_set_screen(int(body.get("screen", 0)) & 3)
+            resp = json.dumps({"ok": True}).encode()
+        elif self.path == "/api/telem_page":
+            LIB.sim_set_telem_page(int(body.get("tp", 0)) % 5)
             resp = json.dumps({"ok": True}).encode()
         elif self.path == "/api/frame":
             resp = json.dumps(render_frame(body)).encode()

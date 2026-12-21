@@ -15,8 +15,14 @@ namespace CrsfProto {
     static constexpr uint8_t SYNC_FC          = 0xC8; // Standard FC / telemetry sync
     static constexpr uint8_t SYNC_HANDSET     = 0xEA; // Telemetry addressed to handset
 
+    static constexpr uint8_t TYPE_GPS         = 0x02;
+    static constexpr uint8_t TYPE_VARIO       = 0x07;
+    static constexpr uint8_t TYPE_BATTERY     = 0x08;
+    static constexpr uint8_t TYPE_BARO_ALT    = 0x09;
     static constexpr uint8_t TYPE_LINK_STATS  = 0x14;
     static constexpr uint8_t TYPE_RC_CHANNELS = 0x16;
+    static constexpr uint8_t TYPE_ATTITUDE    = 0x1E;
+    static constexpr uint8_t TYPE_FLIGHT_MODE = 0x21;
     static constexpr uint8_t TYPE_RADIO_ID    = 0x3A;
     static constexpr uint8_t SUBCMD_TIMING    = 0x10; // OPENTX_SYNC / CRSFShot
 
@@ -51,20 +57,68 @@ struct CrsfLinkStats {
     uint32_t last_rx_ms     = 0;
 };
 
+struct CrsfBatt {
+    bool     valid         = false;
+    uint16_t voltage_dv    = 0;   // 0.1 V (e.g. 164 -> 16.4 V)
+    uint16_t current_da    = 0;   // 0.1 A (e.g. 142 -> 14.2 A)
+    uint32_t capacity_mah  = 0;   // 24-bit mAh consumed
+    uint8_t  remaining_pct = 0;   // 0..100 %
+    uint32_t last_rx_ms    = 0;
+};
+
+struct CrsfGps {
+    bool     valid         = false;
+    int32_t  lat_e7        = 0;   // degrees * 1e7
+    int32_t  lon_e7        = 0;   // degrees * 1e7
+    uint16_t speed_dkmh    = 0;   // 0.1 km/h
+    uint16_t heading_cdeg  = 0;   // 0.01 deg (0..35999)
+    int16_t  alt_m         = 0;   // meters (offset -1000 applied)
+    uint8_t  sats          = 0;
+    uint32_t last_rx_ms    = 0;
+};
+
+struct CrsfAttitude {
+    bool     valid         = false;
+    int16_t  pitch_ddeg    = 0;   // 0.1 deg (-1800..+1800)
+    int16_t  roll_ddeg     = 0;   // 0.1 deg (-1800..+1800)
+    int16_t  yaw_ddeg      = 0;   // 0.1 deg (-1800..+1800)
+    uint32_t last_rx_ms    = 0;
+};
+
+struct CrsfFlightMode {
+    bool     valid         = false;
+    char     mode[16]      = {0};
+    uint32_t last_rx_ms    = 0;
+};
+
+struct CrsfVario {
+    bool     valid         = false;
+    int16_t  vspeed_cms    = 0;   // cm/s
+    int16_t  baro_alt_dm   = 0;   // 0.1 m (from 0x09 when present)
+    bool     alt_valid     = false;
+    uint32_t last_rx_ms    = 0;
+    uint32_t last_alt_ms   = 0;
+};
+
 struct CrsfStats {
-    bool          active           = false;
-    bool          phase_lock_en    = true;
-    bool          sync_locked      = false;
-    bool          tx_suppressed    = false;
-    uint32_t      baud             = 400000;
-    uint16_t      req_rate_hz      = 250;
-    uint16_t      eff_rate_hz      = 250;
-    uint32_t      sync_interval_us = 0;
-    int32_t       sync_offset_us   = 0;
-    uint32_t      tx_frames        = 0;
-    uint32_t      rx_frames        = 0;
-    uint32_t      rx_crc_errors    = 0;
-    CrsfLinkStats link;
+    bool           active           = false;
+    bool           phase_lock_en    = true;
+    bool           sync_locked      = false;
+    bool           tx_suppressed    = false;
+    uint32_t       baud             = 400000;
+    uint16_t       req_rate_hz      = 250;
+    uint16_t       eff_rate_hz      = 250;
+    uint32_t       sync_interval_us = 0;
+    int32_t        sync_offset_us   = 0;
+    uint32_t       tx_frames        = 0;
+    uint32_t       rx_frames        = 0;
+    uint32_t       rx_crc_errors    = 0;
+    CrsfLinkStats  link;
+    CrsfBatt       batt;
+    CrsfGps        gps;
+    CrsfAttitude   att;
+    CrsfFlightMode fmode;
+    CrsfVario      vario;
 };
 
 class CrsfTx {
@@ -74,6 +128,7 @@ public:
     static uint32_t baudFromIndex(uint8_t idx);
     static uint16_t maxRateForBaud(uint32_t baud);
     static uint8_t  crc8DvbS2(const uint8_t *data, size_t len);
+    static uint16_t txPowerMw(uint8_t idx);
     static uint16_t normToCrsf(int16_t norm);
     static void     packChannels(const uint16_t ch[16], uint8_t out22[22]);
 

@@ -923,15 +923,12 @@ static uint8_t gate_open_i(uint8_t gate) {
     switch (gate) {
         case 1: return g_db_rocker.state;
         case 2: return (uint8_t)!g_db_rocker.state;
-        case 3: /* MENU reserved for OLED UI */
-        case 4: /* SET reserved for OLED UI */
-            return 0;
         default: return 1;
     }
 }
 
 static void eval_stm8_mixes(int16_t out_ch[6]) {
-    int16_t src[15];
+    int16_t src[13];
     int32_t acc[6] = {0, 0, 0, 0, 0, 0};
     uint8_t i;
     uint16_t st = (g_adc_cur[0] + g_adc_prev[0]) >> 2;
@@ -945,19 +942,16 @@ static void eval_stm8_mixes(int16_t out_ch[6]) {
     src[3] = map_pot_norm(tr, g_cal.tr_min, g_cal.tr_mid, g_cal.tr_max, g_cal.tr_db);
     src[4] = map_pot_norm(fn, g_cal.fn_min, g_cal.fn_mid, g_cal.fn_max, g_cal.fn_db);
     src[5] = g_db_rocker.state ? 1000 : -1000;
-    /* MENU and SET are reserved for the OLED UI (never drive model mixes) */
-    src[6] = 0;
-    src[7] = 0;
-    src[8] = 1000;
+    src[6] = 1000;
     for (i = 0; i < 6; i++) {
-        src[9 + i] = g_ext_mpu[i];
+        src[7 + i] = g_ext_mpu[i];
     }
 
     for (i = 0; i < g_mix_count; i++) {
         const mix_line_t *ml = &g_mixes[i];
         int16_t s;
         int32_t val;
-        if (ml->ch >= 6 || ml->src >= 15) continue;
+        if (ml->ch >= 6 || ml->src >= 13) continue;
         if (!gate_open_i(ml->gate)) continue;
         s = apply_expo_i(src[ml->src], ml->expo);
         val = ((int32_t)s * ml->weight) / 100L + (int32_t)ml->offset * 10L;

@@ -1,5 +1,7 @@
 #include "oled_ui.h"
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -150,6 +152,7 @@ const char *modShort(const OledModelSummary &m) {
 void OledUi::reset() {
     memset(_fb, 0, sizeof(_fb));
     _screen = OLED_SCR_HOME;
+    _telem_page = OLED_TP_LINK;
     _cursor = 0;
     _scroll = 0;
     _alert_showing = false;
@@ -160,6 +163,10 @@ void OledUi::reset() {
 
 void OledUi::setScreen(uint8_t scr) {
     if (scr < OLED_SCR_COUNT) _screen = scr;
+}
+
+void OledUi::setTelemPage(uint8_t tp) {
+    if (tp < OLED_TP_COUNT) _telem_page = tp;
 }
 
 void OledUi::pollBtn(BtnTracker &b, uint8_t raw, uint32_t now, bool &short_ev, bool &long_ev) {
@@ -218,8 +225,11 @@ void OledUi::handleButtons(const OledState &st, int8_t *selected_model, bool *bi
             if (selected_model) *selected_model = static_cast<int8_t>(_cursor);
             _screen = OLED_SCR_HOME;
         }
-    } else if (_screen == OLED_SCR_TELEM && st.models[st.active_model & 7].module_type == 1) {
-        if (s_long && bind_toggle) {
+    } else if (_screen == OLED_SCR_TELEM) {
+        const uint8_t mod = st.models[st.active_model & 7].module_type;
+        if (mod == 2 && s_short) {
+            _telem_page = static_cast<uint8_t>((_telem_page + 1) % OLED_TP_COUNT);
+        } else if (mod == 1 && s_long && bind_toggle) {
             *bind_toggle = true;
         }
     }
@@ -266,6 +276,19 @@ void OledUi::hline(int x, int y, int w, bool on) {
 
 void OledUi::vline(int x, int y, int h, bool on) {
     for (int i = 0; i < h; ++i) setPixel(x, y + i, on);
+}
+
+void OledUi::line(int x0, int y0, int x1, int y1, bool on) {
+    int dx = abs(x1 - x0), sx = (x0 < x1) ? 1 : -1;
+    int dy = -abs(y1 - y0), sy = (y0 < y1) ? 1 : -1;
+    int err = dx + dy;
+    for (;;) {
+        setPixel(x0, y0, on);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = err * 2;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
 }
 
 void OledUi::rect(int x, int y, int w, int h, bool on) {
@@ -459,8 +482,13 @@ void OledUi::renderHome(const OledState &st) {
             else if (st.crsf_link) snprintf(rbuf, sizeof(rbuf), "LQ%3u%%", st.crsf_lq);
             else snprintf(rbuf, sizeof(rbuf), "NO RX");
         } else if (m.module_type == 1) {
-            if (st.cyrf_binding) snprintf(rbuf, sizeof(rbuf), "BIND!");
-            else snprintf(rbuf, sizeof(rbuf), st.cyrf_ok ? "RF OK" : "RF --");
+            if (st.cyrf_binding) {
+                const bool blink = ((st.now_ms / 300) & 1) != 0;
+                if (blink) fillRect(88, 23, 39, 9, true);
+                drawText(91, 24, "BIND!", !blink);
+                return;
+            }
+            snprintf(rbuf, sizeof(rbuf), st.cyrf_ok ? "RF OK" : "RF --");
         } else {
             snprintf(rbuf, sizeof(rbuf), st.fresh ? "HB:%s" : "NO STM", st.stm_hb ? "OK" : "!");
         }
@@ -565,47 +593,207 @@ void OledUi::renderSticks(const OledState &st) {
 void OledUi::renderTelem(const OledState &st) {
     const OledModelSummary &m = st.models[st.active_model & 7];
     if (m.module_type == 2) {
-        renderHeader(st, "ELRS TELEM");
-        char lq[12];
-        if (st.crsf_link) snprintf(lq, sizeof(lq), "%u%%", st.crsf_lq);
-        else snprintf(lq, sizeof(lq), "--");
-        drawBigText(2, 12, lq, true);
+        const bool is64 = (_h == 64);
+        char b[28];
+        if (_telem_page == OLED_TP_LINK) {
+            renderHeader(st, "LINK 1/5");
+            char lq[12];
+            if (st.crsf_link) snprintf(lq, sizeof(lq), "%u%%", st.crsf_lq);
+            else snprintf(lq, sizeof(lq), "--");
+            drawBigText(2, 12, lq, true);
 
-        char l2[16];
-        snprintf(l2, sizeof(l2), st.crsf_link ? "-%udBm" : "NO LINK", st.crsf_rssi);
-        drawTextRight(126, 12, l2, true);
-        char l3[20];
-        snprintf(l3, sizeof(l3), "%luk %uHz",
-                 static_cast<unsigned long>(st.crsf_baud / 1000), st.crsf_rate_hz);
-        drawTextRight(126, 22, l3, true);
+            snprintf(b, sizeof(b), st.crsf_link ? "-%udBm" : "NO LINK", st.crsf_rssi);
+            drawTextRight(126, 11, b, true);
+            if (st.crsf_link) {
+                snprintf(b, sizeof(b), "S%+d %umW", st.crsf_snr, st.crsf_pwr_mw);
+            } else {
+                snprintf(b, sizeof(b), "%luk %uHz",
+                         static_cast<unsigned long>(st.crsf_baud / 1000), st.crsf_rate_hz);
+            }
+            drawTextRight(126, 22, b, true);
 
-        if (_h == 64) {
-            drawBarLeft(2, 30, 124, 8, st.crsf_link ? st.crsf_lq : 0);
-            char l4[32];
-            snprintf(l4, sizeof(l4), "SYNC: %s", st.crsf_locked ? "LOCKED 0x3A" : "FREE-RUN");
-            drawText(2, 42, l4, true);
-            snprintf(l4, sizeof(l4), "TX: %lu  %s",
-                     static_cast<unsigned long>(st.crsf_tx),
-                     st.crsf_sup ? "FS:NO-PLS" : "ACTIVE");
-            drawText(2, 53, l4, true);
+            if (is64) {
+                drawBarLeft(2, 30, 124, 8, st.crsf_link ? st.crsf_lq : 0);
+                snprintf(b, sizeof(b), "%luk %uHz %s",
+                         static_cast<unsigned long>(st.crsf_baud / 1000), st.crsf_rate_hz,
+                         st.crsf_locked ? "LOCK" : "FREE");
+                drawText(2, 42, b, true);
+                snprintf(b, sizeof(b), "TX:%lu DL:%u%% %s",
+                         static_cast<unsigned long>(st.crsf_tx), st.crsf_dl_lq,
+                         st.crsf_sup ? "FS" : "OK");
+                drawText(2, 53, b, true);
+            }
+        } else if (_telem_page == OLED_TP_HUD) {
+            renderHeader(st, "HUD 2/5");
+            // Artificial horizon box (left side)
+            const int bx = 1, by = 10, bw = is64 ? 64 : 52, bh = is64 ? 52 : 21;
+            const int cx = bx + bw / 2;
+            const int cy = by + bh / 2;
+            rect(bx, by, bw, bh, true);
+
+            if (st.att_valid) {
+                const float roll_rad  = (static_cast<float>(st.att_roll_ddeg) * 0.1f) * 0.01745329f;
+                const float pitch_deg = static_cast<float>(st.att_pitch_ddeg) * 0.1f;
+                const float ppd       = is64 ? 0.55f : 0.30f; // pixels per degree pitch
+                const float dy        = pitch_deg * ppd;
+                const float span      = static_cast<float>(bw / 2 - 2);
+                const float cosr      = cosf(roll_rad);
+                const float sinr      = sinf(roll_rad);
+                int hx0 = static_cast<int>(cx - cosr * span);
+                int hy0 = static_cast<int>(cy + dy + sinr * span);
+                int hx1 = static_cast<int>(cx + cosr * span);
+                int hy1 = static_cast<int>(cy + dy - sinr * span);
+                // Clip strictly inside the HUD frame
+                const int lx = bx + 1, rx = bx + bw - 2, ty = by + 1, bot = by + bh - 2;
+                int steps = (bw > bh ? bw : bh) * 2;
+                for (int i = 0; i <= steps; ++i) {
+                    int px = hx0 + ((hx1 - hx0) * i) / steps;
+                    int py = hy0 + ((hy1 - hy0) * i) / steps;
+                    if (px >= lx && px <= rx && py >= ty && py <= bot) {
+                        setPixel(px, py, true);
+                    }
+                }
+            } else {
+                // Dotted flat horizon when no attitude frame received yet
+                for (int x = bx + 4; x < bx + bw - 4; x += 4) setPixel(x, cy, true);
+            }
+            // Center aircraft reticle (-o-)
+            hline(cx - 7, cy, 5, true);
+            hline(cx + 3, cy, 5, true);
+            setPixel(cx, cy, true);
+            setPixel(cx, cy + 1, true);
+
+            // Digital attitude + flight mode on the right
+            const int rx = bx + bw + 4;
+            if (st.att_valid) {
+                snprintf(b, sizeof(b), "R%+d P%+d", st.att_roll_ddeg / 10, st.att_pitch_ddeg / 10);
+                drawText(rx, 11, b, true, 12);
+            } else {
+                drawText(rx, 11, "NO ATT", true);
+            }
+            if (st.fm_valid && st.flight_mode[0]) {
+                drawText(rx, 21, st.flight_mode, true, 11);
+            } else {
+                drawText(rx, 21, "NO MODE", true);
+            }
+            if (is64) {
+                if (st.gps_valid) {
+                    snprintf(b, sizeof(b), "H:%u*", st.gps_hdg_cdeg / 100);
+                    drawText(rx, 33, b, true);
+                    snprintf(b, sizeof(b), "A:%dm", st.gps_alt_m);
+                    drawText(rx, 43, b, true);
+                    snprintf(b, sizeof(b), "V:%uk", st.gps_spd_dkmh / 10);
+                    drawText(rx, 53, b, true);
+                } else {
+                    drawText(rx, 33, "NO GPS", true);
+                }
+            }
+        } else if (_telem_page == OLED_TP_BATT) {
+            renderHeader(st, "BATT 3/5");
+            if (st.vbatt_valid) {
+                char vb[10];
+                snprintf(vb, sizeof(vb), "%u.%uV", st.vbatt_dv / 10, st.vbatt_dv % 10);
+                drawBigText(2, 12, vb, true);
+                snprintf(b, sizeof(b), "%u.%uA", st.vbatt_da / 10, st.vbatt_da % 10);
+                drawTextRight(126, 11, b, true);
+                snprintf(b, sizeof(b), "%lumAh %u%%",
+                         static_cast<unsigned long>(st.vbatt_mah), st.vbatt_pct);
+                drawTextRight(126, 22, b, true);
+                if (is64) {
+                    drawBarLeft(2, 34, 124, 10, st.vbatt_pct);
+                    snprintf(b, sizeof(b), "REMAIN: %u%%", st.vbatt_pct);
+                    drawText(2, 49, b, true);
+                }
+            } else {
+                drawText(16, is64 ? 28 : 16, "NO VEHICLE BATT", true);
+            }
+        } else if (_telem_page == OLED_TP_GPS) {
+            renderHeader(st, "GPS 4/5");
+            if (st.gps_valid) {
+                const char lat_c = (st.gps_lat_e7 < 0) ? 'S' : 'N';
+                const char lon_c = (st.gps_lon_e7 < 0) ? 'W' : 'E';
+                const uint32_t ala = static_cast<uint32_t>(st.gps_lat_e7 < 0 ? -st.gps_lat_e7 : st.gps_lat_e7);
+                const uint32_t alo = static_cast<uint32_t>(st.gps_lon_e7 < 0 ? -st.gps_lon_e7 : st.gps_lon_e7);
+                snprintf(b, sizeof(b), "%lu.%05lu%c",
+                         static_cast<unsigned long>(ala / 10000000UL),
+                         static_cast<unsigned long>((ala % 10000000UL) / 100UL), lat_c);
+                drawText(2, 11, b, true);
+                snprintf(b, sizeof(b), "%lu.%05lu%c",
+                         static_cast<unsigned long>(alo / 10000000UL),
+                         static_cast<unsigned long>((alo % 10000000UL) / 100UL), lon_c);
+                drawText(2, 22, b, true);
+
+                snprintf(b, sizeof(b), "%uS", st.gps_sats);
+                drawTextRight(126, 11, b, true);
+                snprintf(b, sizeof(b), "%ukmh", st.gps_spd_dkmh / 10);
+                drawTextRight(126, 22, b, true);
+
+                if (is64) {
+                    hline(0, 33, WIDTH, true);
+                    snprintf(b, sizeof(b), "ALT: %dm", st.gps_alt_m);
+                    drawText(2, 38, b, true);
+                    snprintf(b, sizeof(b), "HDG: %u deg", st.gps_hdg_cdeg / 100);
+                    drawText(2, 49, b, true);
+                }
+            } else {
+                drawText(24, is64 ? 28 : 16, "NO GPS FIX", true);
+            }
+        } else {
+            // OLED_TP_FLIGHT
+            renderHeader(st, "MODE 5/5");
+            const char *fm = (st.fm_valid && st.flight_mode[0]) ? st.flight_mode : "---";
+            drawBigText(2, 12, fm, true);
+            if (!is64) {
+                if (st.vario_valid) {
+                    snprintf(b, sizeof(b), "%+.1f", st.vario_cms / 100.0f);
+                    drawTextRight(126, 11, b, true);
+                }
+                if (st.baro_alt_valid) {
+                    snprintf(b, sizeof(b), "%dm", st.baro_alt_dm / 10);
+                } else if (st.gps_valid) {
+                    snprintf(b, sizeof(b), "%dm", st.gps_alt_m);
+                } else {
+                    snprintf(b, sizeof(b), "DL%u%%", st.crsf_dl_lq);
+                }
+                drawTextRight(126, 22, b, true);
+            } else {
+                hline(0, 31, WIDTH, true);
+                if (st.vario_valid) {
+                    snprintf(b, sizeof(b), "VARIO: %+.1f m/s", st.vario_cms / 100.0f);
+                } else {
+                    snprintf(b, sizeof(b), "VARIO: --");
+                }
+                drawText(2, 35, b, true);
+                if (st.baro_alt_valid) {
+                    snprintf(b, sizeof(b), "BARO ALT: %d.%dm", st.baro_alt_dm / 10, abs(st.baro_alt_dm % 10));
+                } else if (st.gps_valid) {
+                    snprintf(b, sizeof(b), "GPS ALT: %dm", st.gps_alt_m);
+                } else {
+                    snprintf(b, sizeof(b), "ALT: --");
+                }
+                drawText(2, 45, b, true);
+                snprintf(b, sizeof(b), "DL LQ:%u%%  SATS:%u", st.crsf_dl_lq, st.gps_sats);
+                drawText(2, 55, b, true);
+            }
         }
         return;
     }
 
     if (m.module_type == 1) {
         renderHeader(st, "TRAXXAS RF");
-        drawBigText(2, 12, modShort(m), true);
         if (st.cyrf_binding) {
-            fillRect(66, 11, 61, 9, true);
-            drawText(68, 12, "BINDING!", false);
-            drawTextRight(126, 22, "SET:STOP", true);
+            const bool blink = ((st.now_ms / 300) & 1) != 0;
+            if (blink) fillRect(0, 10, WIDTH, 11, true);
+            drawText(14, 12, "BINDING RX...", !blink);
+            drawTextRight(126, 23, "SET*:CANCEL", true);
         } else {
+            drawBigText(2, 12, modShort(m), true);
             drawTextRight(126, 12, st.cyrf_ok ? "CYRF OK" : "NO CYRF", true);
             drawTextRight(126, 22, "SET*:BIND", true);
         }
         if (_h == 64) {
             hline(0, 34, WIDTH, true);
-            drawText(2, 38, "HOLD SET: BIND/STOP", true);
+            drawText(2, 38, st.cyrf_binding ? "WAITING FOR RX..." : "HOLD SET: BIND RX", true);
             drawText(2, 48, st.stm_hb ? "STM8 HB: OK" : "STM8 HB: LOST!", true);
         }
         return;
@@ -712,7 +900,10 @@ void sim_reset() {
 void sim_set_screen(uint8_t scr) {
     g_sim_ui.setScreen(scr);
 }
-int sim_update(const OledState *st, uint8_t *out_fb, int *out_screen, int *out_cursor, int *out_alert, int *out_bind_toggle) {
+void sim_set_telem_page(uint8_t tp) {
+    g_sim_ui.setTelemPage(tp);
+}
+int sim_update(const OledState *st, uint8_t *out_fb, int *out_screen, int *out_cursor, int *out_alert, int *out_bind_toggle, int *out_tp) {
     int8_t sel = -1;
     bool bind_tog = false;
     g_sim_ui.update(*st, &sel, &bind_tog);
@@ -721,6 +912,7 @@ int sim_update(const OledState *st, uint8_t *out_fb, int *out_screen, int *out_c
     if (out_cursor) *out_cursor = g_sim_ui.cursor();
     if (out_alert)  *out_alert  = g_sim_ui.alertShowing() ? 1 : 0;
     if (out_bind_toggle) *out_bind_toggle = bind_tog ? 1 : 0;
+    if (out_tp) *out_tp = g_sim_ui.telemPage();
     return static_cast<int>(sel);
 }
 }
