@@ -456,10 +456,11 @@ void ModelStore::seedDefaultModels() {
         setMixLine(m, 4, SRC_MPU_X, 50, 0, 10, OP_ADD, GATE_ALWAYS, "ImuRoll");
     }
 
-    // Slot 3: ELRS Quad (DJI Motion-Controller style, AETR, Loiter / PosHold)
+    // Slot 3: ELRS Quad (DJI Motion-Controller style, AETR, Loiter / PosHold, 70/30 trigger)
     //   CH1 Roll (A)     : IMU_ROLL (+100%, 30% expo) + ST (+35%, coordinated bank)
-    //   CH2 Pitch (E)    : TH trigger (+100%, 25% expo -> pull forward, push brake)
-    //   CH3 Throttle (T) : IMU_PITCH (+100%, 30% expo -> nose up climbs, level hovers)
+    //   CH2 Pitch (E)    : IMU_PITCH (+100%, 30% expo -> tilt nose to fly fwd/back)
+    //   CH3 Throttle (T) : TH trigger (+100%, 20% expo, 70/30 -> pull = more throttle,
+    //                      rest = 1500 us hover, push = descend/low)
     //   CH4 Yaw (R)      : IMU_YAW_R (+100%, drift-free!) + ST (+75%)
     //   CH5 Arm          : ROCKER switch
     //   CH6 Flight Mode  : FN knob
@@ -474,8 +475,8 @@ void ModelStore::seedDefaultModels() {
         m.crsf_phase_lock = 1;
         setMixLine(m, 0, SRC_MPU_X, 100, 0, 30, OP_ADD, GATE_ALWAYS, "BankTilt");
         setMixLine(m, 0, SRC_ST,     35, 0, 25, OP_ADD, GATE_ALWAYS, "CoordRoll");
-        setMixLine(m, 1, SRC_TH,    100, 0, 25, OP_ADD, GATE_ALWAYS, "FwdPitch");
-        setMixLine(m, 2, SRC_MPU_Y, 100, 0, 30, OP_ADD, GATE_ALWAYS, "ClimbTilt");
+        setMixLine(m, 1, SRC_MPU_Y, 100, 0, 30, OP_ADD, GATE_ALWAYS, "PitchTilt");
+        setMixLine(m, 2, SRC_TH,    100, 0, 20, OP_ADD, GATE_ALWAYS, "Thr70/30");
         setMixLine(m, 3, SRC_MPU_Z, 100, 0, 35, OP_ADD, GATE_ALWAYS, "YawPan");
         setMixLine(m, 3, SRC_ST,     75, 0, 30, OP_ADD, GATE_ALWAYS, "WheelYaw");
         setMixLine(m, 4, SRC_SW,    100, 0,  0, OP_ADD, GATE_ALWAYS, "Arm");

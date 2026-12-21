@@ -49,7 +49,8 @@ static void populateOledState(OledState &os) {
     os.max_ch   = mixer_out.max_ch;
     os.thr_mode = mixer_out.thr_mode;
     os.thr_safe = mixer_out.thr_safe ? 1 : 0;
-    os.fresh    = tqi.isFresh() ? 1 : 0;
+    const bool cyrf_m = (cfg.models[store.activeIndex()].used && cfg.models[store.activeIndex()].module_type == MOD_TRAXXAS_CYRF);
+    os.fresh    = tqi.isFresh(cyrf_m ? 350 : TQI_STALE_TIMEOUT_MS) ? 1 : 0;
     os.stm_hb   = in.stm_link_ok ? 1 : 0;
     os.telem_hz = static_cast<uint16_t>(st.telem_hz + 0.5f);
 
@@ -545,7 +546,9 @@ void loop() {
         mr.norm_roll, mr.norm_pitch, mr.norm_yaw_rate,
         mr.norm_gx, mr.norm_gy, mr.norm_gz
     };
-    store.evaluate(tqi.input(), tqi.isFresh(), mixer_out, mr.present ? mpu_in : nullptr);
+    const bool cyrf_mode = (store.activeModel().used && store.activeModel().module_type == MOD_TRAXXAS_CYRF);
+    const bool tqi_fresh = tqi.isFresh(cyrf_mode ? 350 : TQI_STALE_TIMEOUT_MS);
+    store.evaluate(tqi.input(), tqi_fresh, mixer_out, mr.present ? mpu_in : nullptr);
     syncCrsfFromActiveModel();
     crsf.update(mixer_out);
     oled.configure(store.cfg().oled_height, store.cfg().oled_flip != 0);

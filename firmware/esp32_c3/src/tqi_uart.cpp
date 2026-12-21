@@ -49,8 +49,8 @@ void TqiUart::begin(int rx_pin, int tx_pin, uint32_t baud) {
     _last_hb_ms  = now - TQI_HB_PERIOD_MS; // send first HB immediately in update()
 }
 
-bool TqiUart::isFresh() const {
-    return (_stats.frames_ok > 0) && ((millis() - _last_telem_ms) <= TQI_STALE_TIMEOUT_MS);
+bool TqiUart::isFresh(uint32_t max_age_ms) const {
+    return (_stats.frames_ok > 0) && ((millis() - _last_telem_ms) <= max_age_ms);
 }
 
 bool TqiUart::takeAck(TqiAck &out) {

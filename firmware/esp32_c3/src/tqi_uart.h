@@ -110,7 +110,7 @@ public:
     // Drains all pending RX bytes (keeping only the latest telemetry) and sends 1 Hz HB.
     void update();
 
-    bool isFresh() const;
+    bool isFresh(uint32_t max_age_ms = TQI_STALE_TIMEOUT_MS) const;
     const TqiInput  &input()  const { return _input; }
     const TqiStatus &status() const { return _status; }
     const TqiInfo   &info()   const { return _info; }
