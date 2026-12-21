@@ -41,7 +41,8 @@ static void printHelp() {
     Serial.println(F("  hb on|off                     - toggle 1 Hz heartbeat to STM8"));
     Serial.println(F("  led <0|1> <0-100> [on] [off]  - 0=Green, 1=Red, duty%, blink ms"));
     Serial.println(F("  cyrf <0|1>                    - 0=reset/OFF, 1=enabled"));
-    Serial.println(F("  status                        - request MSG_STATUS"));
+    Serial.println(F("  status                        - request & print MSG_STATUS"));
+    Serial.println(F("  rf off|tq2|tq1|tqi|bind|cancel|div <n> - test Traxxas CYRF6936"));
     Serial.println(F("  info                          - request FW/OPTBL/UID"));
     Serial.println(F("  stats                         - print UART & CRSF counters"));
     Serial.println(F("  cal                           - push calibrated endpoints to STM8"));
@@ -145,6 +146,47 @@ static void handleConsoleLine(char *line) {
         tqi.setCyrf(atoi(arg) != 0);
     } else if (strcmp(tok, "status") == 0) {
         tqi.requestStatus();
+        const auto &st = tqi.status();
+        if (st.valid) {
+            Serial.printf("STATUS fw=%u.%u link=%d cyrf_en=%d cyrf_ok=%d bind=%d optbl=%d G=%u%%(%u/%u) R=%u%%(%u/%u)\n",
+                          st.fw_major, st.fw_minor,
+                          st.link_ok() ? 1 : 0,
+                          st.cyrf_enabled() ? 1 : 0,
+                          st.cyrf_ok() ? 1 : 0,
+                          st.binding() ? 1 : 0,
+                          st.optbl_en() ? 1 : 0,
+                          st.green_duty, st.green_on_ms, st.green_off_ms,
+                          st.red_duty, st.red_on_ms, st.red_off_ms);
+        } else {
+            Serial.println(F("STATUS requested (waiting for reply)"));
+        }
+    } else if (strcmp(tok, "rf") == 0) {
+        char *sub = strtok(nullptr, " ");
+        if (!sub) {
+            Serial.println(F("Usage: rf off|tq2|tq1|tqi|bind|cancel [rx_num] [telem_div]"));
+        } else if (strcmp(sub, "off") == 0) {
+            tqi.setMode(0, 0, 1);
+            Serial.println(F("TX CMD_SET_MODE -> SCAN_ONLY (CYRF OFF, full ~7 kHz telem)"));
+        } else if (strcmp(sub, "tq2") == 0 || strcmp(sub, "tq1") == 0 || strcmp(sub, "tqi") == 0) {
+            char *rxa = strtok(nullptr, " ");
+            char *tda = strtok(nullptr, " ");
+            uint8_t mode = (strcmp(sub, "tq2") == 0) ? 1 : (strcmp(sub, "tq1") == 0 ? 2 : 3);
+            uint8_t rx_num = rxa ? static_cast<uint8_t>(atoi(rxa) & 0x0F) : 0;
+            uint8_t tdiv = tda ? static_cast<uint8_t>(atoi(tda)) : 80;
+            if (tdiv == 0) tdiv = 80;
+            store.syncCalToStm8(tqi);
+            tqi.setMode(mode, rx_num, tdiv);
+            Serial.printf("TX CMD_SET_MODE -> %s (mode=%u rx_num=%u tdiv=%u)\n",
+                          sub, mode, rx_num, tdiv);
+        } else if (strcmp(sub, "bind") == 0) {
+            tqi.setBind(true);
+            Serial.println(F("TX CMD_BIND -> START"));
+        } else if (strcmp(sub, "cancel") == 0) {
+            tqi.setBind(false);
+            Serial.println(F("TX CMD_BIND -> CANCEL"));
+        } else {
+            Serial.println(F("Usage: rf off|tq2|tq1|tqi|bind|cancel [rx_num] [telem_div]"));
+        }
     } else if (strcmp(tok, "info") == 0) {
         tqi.requestInfo();
     } else if (strcmp(tok, "stats") == 0) {

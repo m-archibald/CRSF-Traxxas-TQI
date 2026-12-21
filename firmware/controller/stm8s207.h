@@ -82,14 +82,14 @@
 #define SPI_SR_TXE  0x02
 #define SPI_SR_BSY  0x80
 
-/* TIM2 (16-bit general-purpose timer @ high-density STM8S207 offsets!) */
+/* TIM2 (16-bit general-purpose timer; verified on STM8S207S8T6C silicon) */
 #define TIM2_CR1    REG8(0x5300)
-#define TIM2_EGR    REG8(0x5306)
-#define TIM2_CNTRH  REG8(0x530C)
-#define TIM2_CNTRL  REG8(0x530D)
-#define TIM2_PSCR   REG8(0x530E)
-#define TIM2_ARRH   REG8(0x530F)
-#define TIM2_ARRL   REG8(0x5310)
+#define TIM2_EGR    REG8(0x5304)
+#define TIM2_CNTRH  REG8(0x530A)
+#define TIM2_CNTRL  REG8(0x530B)
+#define TIM2_PSCR   REG8(0x530C)
+#define TIM2_ARRH   REG8(0x530D)
+#define TIM2_ARRL   REG8(0x530E)
 
 #define TIM2_CR1_CEN 0x01
 
