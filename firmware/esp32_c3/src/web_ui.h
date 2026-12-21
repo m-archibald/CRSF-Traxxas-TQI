@@ -1,13 +1,15 @@
 #pragma once
 
 #include <WebServer.h>
+#include <FS.h>
 #include "tqi_uart.h"
 #include "model_store.h"
 #include "crsf_tx.h"
+#include "stm8_swim.h"
 
 class TqiWebUi {
 public:
-    TqiWebUi(TqiUart &uart, ModelStore &store, CrsfTx &crsf);
+    TqiWebUi(TqiUart &uart, ModelStore &store, CrsfTx &crsf, Stm8Swim &swim);
 
     void begin(const char *ap_ssid = "TQi-Config", const char *ap_pass = "traxxastqi");
     void update(const MixerOutputs &last_out);
@@ -37,6 +39,9 @@ private:
     void handleInfo();
     void handleWifiPower();
     void handleBoot();
+    void handleSwimProbe();
+    void handleFwStm8Upload();
+    void handleFwStm8Done();
 
     void sendJsonOk();
     void sendJsonErr(int code, const char *msg);
@@ -47,7 +52,12 @@ private:
     TqiUart      &_uart;
     ModelStore   &_store;
     CrsfTx       &_crsf;
+    Stm8Swim     &_swim;
     WebServer     _server{80};
     MixerOutputs  _out{};
-    bool          _running = false;
+    bool          _running    = false;
+    File          _upload_f{};
+    bool          _upload_ok  = false;
+    bool          _upload_hex = true;
+    size_t        _upload_sz  = 0;
 };

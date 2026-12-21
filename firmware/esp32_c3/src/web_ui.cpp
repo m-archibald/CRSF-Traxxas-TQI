@@ -1,12 +1,17 @@
 #include "web_ui.h"
 #include "web_ui_html.h"
+#include <LittleFS.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <string.h>
 #include <stdlib.h>
 
-TqiWebUi::TqiWebUi(TqiUart &uart, ModelStore &store, CrsfTx &crsf)
-    : _uart(uart), _store(store), _crsf(crsf) {}
+namespace {
+constexpr const char *STM8_FW_TMP = "/tmp_stm8.fw";
+}
+
+TqiWebUi::TqiWebUi(TqiUart &uart, ModelStore &store, CrsfTx &crsf, Stm8Swim &swim)
+    : _uart(uart), _store(store), _crsf(crsf), _swim(swim) {}
 
 void TqiWebUi::begin(const char *ap_ssid, const char *ap_pass) {
     WiFi.mode(WIFI_AP);
@@ -133,6 +138,10 @@ void TqiWebUi::registerRoutes() {
     _server.on("/api/info", HTTP_POST, [this]() { handleInfo(); });
     _server.on("/api/wifi/power", HTTP_POST, [this]() { handleWifiPower(); });
     _server.on("/api/boot", HTTP_POST, [this]() { handleBoot(); });
+    _server.on("/api/swim/probe", HTTP_POST, [this]() { handleSwimProbe(); });
+    _server.on("/api/fw/stm8", HTTP_POST,
+               [this]() { handleFwStm8Done(); },
+               [this]() { handleFwStm8Upload(); });
 }
 
 void TqiWebUi::handleRoot() {
@@ -527,4 +536,88 @@ void TqiWebUi::handleBoot() {
     }
     _uart.enterBootloader();
     sendJsonOk();
+}
+
+void TqiWebUi::handleSwimProbe() {
+    const bool prev_hb = _uart.heartbeatEnabled();
+    _uart.setHeartbeatEnabled(false);
+    SwimProbeInfo p = _swim.probe();
+    _uart.setHeartbeatEnabled(prev_hb);
+    _store.syncToStm8(_uart);
+
+    if (!p.ok) {
+        return sendJsonErr(500, p.err);
+    }
+    char uid[40];
+    char *q = uid;
+    for (int i = 0; i < 12; ++i) {
+        q += snprintf(q, sizeof(uid) - (q - uid), "%02X%s", p.uid[i], (i == 11) ? "" : " ");
+    }
+    char buf[224];
+    snprintf(buf, sizeof(buf),
+             "{\"ok\":true,\"sync_ns\":%lu,\"csr\":\"0x%02X\",\"dm\":\"0x%02X\","
+             "\"rop\":\"0x%02X\",\"optbl\":%s,\"uid\":\"%s\"}",
+             static_cast<unsigned long>(p.sync_ns), p.swim_csr, p.dm_csr2,
+             p.rop, (p.optbl == 0x55 && p.noptbl == 0xAA) ? "true" : "false", uid);
+    _server.send(200, "application/json", buf);
+}
+
+void TqiWebUi::handleFwStm8Upload() {
+    HTTPUpload &up = _server.upload();
+    if (up.status == UPLOAD_FILE_START) {
+        _upload_ok = false;
+        _upload_sz = 0;
+        String fn = up.filename;
+        fn.toLowerCase();
+        _upload_hex = fn.endsWith(".ihx") || fn.endsWith(".hex");
+        if (LittleFS.exists(STM8_FW_TMP)) LittleFS.remove(STM8_FW_TMP);
+        _upload_f = LittleFS.open(STM8_FW_TMP, "w");
+        _upload_ok = static_cast<bool>(_upload_f);
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+        if (_upload_ok && _upload_f) {
+            if (_upload_sz + up.currentSize > 220000U) {
+                _upload_ok = false;
+            } else {
+                size_t w = _upload_f.write(up.buf, up.currentSize);
+                _upload_sz += w;
+                if (w != up.currentSize) _upload_ok = false;
+            }
+        }
+    } else if (up.status == UPLOAD_FILE_END) {
+        if (_upload_f) {
+            _upload_f.flush();
+            _upload_f.close();
+        }
+    } else if (up.status == UPLOAD_FILE_ABORTED) {
+        if (_upload_f) _upload_f.close();
+        LittleFS.remove(STM8_FW_TMP);
+        _upload_ok = false;
+    }
+}
+
+void TqiWebUi::handleFwStm8Done() {
+    if (!_upload_ok || _upload_sz == 0) {
+        LittleFS.remove(STM8_FW_TMP);
+        return sendJsonErr(400, "Upload failed or too large");
+    }
+    const bool prev_hb = _uart.heartbeatEnabled();
+    _uart.setHeartbeatEnabled(false);
+    SwimFlashResult r = _swim.flashFile(STM8_FW_TMP, _upload_hex);
+    LittleFS.remove(STM8_FW_TMP);
+    _uart.setHeartbeatEnabled(prev_hb);
+    if (r.ok) {
+        _store.syncToStm8(_uart);
+    }
+
+    if (!r.ok) {
+        return sendJsonErr(500, r.err);
+    }
+    char buf[160];
+    snprintf(buf, sizeof(buf),
+             "{\"ok\":true,\"bytes\":%lu,\"blocks\":%lu,\"verified\":%s,\"ms\":%lu}",
+             static_cast<unsigned long>(r.bytes),
+             static_cast<unsigned long>(r.blocks),
+             r.verified ? "true" : "false",
+             static_cast<unsigned long>(r.elapsed_ms));
+    _server.send(200, "application/json", buf);
 }

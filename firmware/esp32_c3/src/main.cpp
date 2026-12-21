@@ -2,12 +2,14 @@
 #include "tqi_uart.h"
 #include "model_store.h"
 #include "crsf_tx.h"
+#include "stm8_swim.h"
 #include "web_ui.h"
 
 static TqiUart      tqi(Serial1);
 static ModelStore   store;
 static CrsfTx       crsf(Serial0);
-static TqiWebUi     web(tqi, store, crsf);
+static Stm8Swim     swim;
+static TqiWebUi     web(tqi, store, crsf, swim);
 static MixerOutputs mixer_out{};
 
 static void syncCrsfFromActiveModel() {
@@ -37,6 +39,7 @@ static void printHelp() {
     Serial.println(F("  info                          - request FW/OPTBL/UID"));
     Serial.println(F("  stats                         - print UART & CRSF counters"));
     Serial.println(F("  cal                           - push calibrated endpoints to STM8"));
+    Serial.println(F("  swim probe|reset              - probe or reset STM8 via GPIO4/GPIO3 SWIM"));
     Serial.println(F("  boot                          - kick STM8 to UART3 ROM bootloader"));
     Serial.println(F("  help                          - show this help"));
 }
@@ -116,6 +119,28 @@ static void handleConsoleLine(char *line) {
     } else if (strcmp(tok, "cal") == 0) {
         store.syncCalToStm8(tqi);
         Serial.println(F("TX CMD_SET_CAL -> STM8 endpoints synced & throttle neutral re-armed"));
+    } else if (strcmp(tok, "swim") == 0) {
+        char *sub = strtok(nullptr, " ");
+        if (sub && strcmp(sub, "reset") == 0) {
+            swim.hardwareReset(10);
+            Serial.println(F("SWIM: NRST pulsed (GPIO3), pins back to Hi-Z"));
+        } else {
+            const bool prev_hb = tqi.heartbeatEnabled();
+            tqi.setHeartbeatEnabled(false);
+            SwimProbeInfo p = swim.probe();
+            tqi.setHeartbeatEnabled(prev_hb);
+            if (!p.ok) {
+                Serial.printf("SWIM probe failed: %s\n", p.err);
+            } else {
+                Serial.printf("SWIM OK sync=%luns CSR=0x%02X DM=0x%02X ROP=0x%02X OPTBL=%s UID=",
+                              static_cast<unsigned long>(p.sync_ns), p.swim_csr, p.dm_csr2,
+                              p.rop, (p.optbl == 0x55 && p.noptbl == 0xAA) ? "ON" : "OFF");
+                for (int i = 0; i < 12; ++i) {
+                    Serial.printf("%02X%s", p.uid[i], (i == 11) ? "\n" : " ");
+                }
+            }
+            store.syncToStm8(tqi);
+        }
     } else if (strcmp(tok, "boot") == 0) {
         Serial.println(F("TX CMD_ENTER_BOOT -> STM8 resets to UART3 ROM bootloader (8E1, 0x7F, 1s window)"));
         tqi.enterBootloader();

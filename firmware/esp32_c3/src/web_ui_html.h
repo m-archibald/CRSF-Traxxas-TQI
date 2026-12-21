@@ -265,12 +265,14 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
       </div>
     </div>
     <div class="card">
-      <div style="font-weight:700">STM8S207 Controller</div>
-      <div style="font-size:12px;color:var(--sub);margin:4px 0 10px">Upload <code>tqi_controller.ihx</code> / <code>.bin</code> via built-in <code>UART3</code> ROM bootloader (<code>CMD_ENTER_BOOT</code>) or <code>SWIM</code> (GPIO4/GPIO3).</div>
+      <div style="font-weight:700">STM8S207 Controller (SWIM)</div>
+      <div style="font-size:12px;color:var(--sub);margin:4px 0 10px">Flash <code>tqi_controller.ihx</code> / <code>.hex</code> / <code>.bin</code> straight over <code>SWIM</code> (<code>GPIO4</code>) + <code>NRST</code> (<code>GPIO3</code>) with full readback verify. Pins stay Hi-Z when idle.</div>
       <div class="row">
-        <input type="file" accept=".ihx,.hex,.bin" disabled style="max-width:280px">
-        <button disabled>Flash STM8 (Planned)</button>
+        <input id="stm8File" type="file" accept=".ihx,.hex,.bin" style="max-width:280px">
+        <button id="stm8FlashBtn" class="pri" onclick="flashStm8()">Flash STM8 (SWIM)</button>
+        <button onclick="probeSwim()">SWIM Probe</button>
       </div>
+      <div id="swimOut" class="notice" style="display:none"></div>
     </div>
     <div class="card">
       <div style="font-weight:700">ExpressLRS / mLRS RF Module</div>
@@ -673,6 +675,52 @@ function setWifiPwr(){ post('/api/wifi/power',{qdbm:+document.getElementById('wi
 function kickBoot(){
   if(confirm('Kick STM8 into UART3 ROM bootloader (stops telemetry)?') &&
      confirm('Confirm: send magic boot command now?')) post('/api/boot',{confirm:true});
+}
+async function probeSwim(){
+  const box = document.getElementById('swimOut');
+  box.style.display = 'block';
+  box.textContent = 'Probing STM8 over SWIM (GPIO4/GPIO3)…';
+  try{
+    const r = await fetch('/api/swim/probe',{method:'POST'});
+    const d = await r.json();
+    if(!r.ok || !d.ok){
+      box.textContent = 'SWIM probe failed: ' + (d.err||'unknown error');
+      toast('SWIM failed', true);
+    } else {
+      box.textContent = `SWIM OK • sync=${d.sync_ns} ns • CSR=${d.csr} DM=${d.dm} ROP=${d.rop} • OPTBL=${d.optbl?'ON':'OFF'} • UID=${d.uid}`;
+      toast('SWIM OK');
+    }
+  }catch(e){
+    box.textContent = 'SWIM probe error: ' + e.message;
+  }
+}
+async function flashStm8(){
+  const inp = document.getElementById('stm8File');
+  const btn = document.getElementById('stm8FlashBtn');
+  const box = document.getElementById('swimOut');
+  if(!inp.files || !inp.files.length){ toast('Pick a .ihx/.hex/.bin file first', true); return; }
+  const f = inp.files[0];
+  if(!confirm(`Flash ${f.name} (${f.size} B) to STM8S207 over SWIM?`)) return;
+  const fd = new FormData();
+  fd.append('file', f, f.name);
+  btn.disabled = true;
+  box.style.display = 'block';
+  box.textContent = `Uploading & flashing ${f.name} over SWIM…`;
+  try{
+    const r = await fetch('/api/fw/stm8',{method:'POST',body:fd});
+    const d = await r.json();
+    if(!r.ok || !d.ok){
+      box.textContent = 'Flash failed: ' + (d.err||'unknown error');
+      toast('Flash failed', true);
+    } else {
+      box.textContent = `Flashed OK • ${d.bytes} B (${d.blocks} blocks) • verify=${d.verified?'PASS':'FAIL'} • ${d.ms} ms`;
+      toast('STM8 flashed!');
+    }
+  }catch(e){
+    box.textContent = 'Upload error: ' + e.message;
+  }finally{
+    btn.disabled = false;
+  }
 }
 
 function renderLive(){
