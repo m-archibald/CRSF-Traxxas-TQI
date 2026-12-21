@@ -6,6 +6,7 @@
 #include "model_store.h"
 #include "crsf_tx.h"
 #include "stm8_swim.h"
+#include "mpu6050.h"
 
 class TqiWebUi {
 public:
@@ -24,6 +25,7 @@ public:
     void applyWifiConfig();
     void setBatteryTelemetry(uint16_t mv, uint8_t pct, bool usb_only, bool low_warn, bool crit,
                              bool oled_ok, uint8_t oled_addr);
+    void setImuDriver(Mpu6050 *mpu) { _mpu = mpu; }
     bool isRunning() const { return _running; }
     bool otaBusy() const { return _ota_busy; }
     WifiState wifiState() const { return _wifi_state; }
@@ -59,6 +61,8 @@ private:
     void handleWifiSta();
     void handleWifiScan();
     void handleHwCfg();
+    void handleImuCal();
+    void handleImuNeutral();
     void handleBoot();
     void handleSwimProbe();
     void handleFwStm8Upload();
@@ -108,4 +112,5 @@ private:
     bool          _bat_crit       = false;
     bool          _oled_ok        = false;
     uint8_t       _oled_addr      = 0x3C;
+    Mpu6050      *_mpu            = nullptr;
 };

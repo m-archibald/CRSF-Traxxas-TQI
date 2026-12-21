@@ -6,6 +6,7 @@
 #include "stm8_swim.h"
 #include "battery_adc.h"
 #include "oled_display.h"
+#include "mpu6050.h"
 #include "web_ui.h"
 
 static TqiUart      tqi(Serial1);
@@ -14,6 +15,7 @@ static CrsfTx       crsf(Serial0);
 static Stm8Swim     swim;
 static BatteryAdc   bat;
 static OledDisplay  oled;
+static Mpu6050      mpu;
 static TqiWebUi     web(tqi, store, crsf, swim);
 static MixerOutputs mixer_out{};
 
@@ -142,6 +144,7 @@ static void printHelp() {
     Serial.println(F("  cal                           - push calibrated endpoints to STM8"));
     Serial.println(F("  bat                           - read 2S battery voltage (GPIO0)"));
     Serial.println(F("  oled [32|64] [flip 0|1]       - query or configure SSD1306 OLED"));
+    Serial.println(F("  mpu [cal|neutral|scan]        - read/calibrate MPU-6050 & scan I2C"));
     Serial.println(F("  swim probe|reset|flash <bytes>- probe/reset/flash STM8 Intel HEX via SWIM"));
     Serial.println(F("  boot                          - kick STM8 to UART3 ROM bootloader"));
     Serial.println(F("  help                          - show this help"));
@@ -322,6 +325,47 @@ static void handleConsoleLine(char *line) {
         Serial.printf("OLED present=%d addr=0x%02X %ux%u flip=%u\n",
                       oled.isPresent() ? 1 : 0, oled.address(), 128,
                       store.cfg().oled_height, store.cfg().oled_flip);
+    } else if (strcmp(tok, "mpu") == 0) {
+        char *sub = strtok(nullptr, " ");
+        if (sub && strcmp(sub, "scan") == 0) {
+            Mpu6050::scanI2c(Serial);
+        } else if (sub && strcmp(sub, "cal") == 0) {
+            bool ok = mpu.calibrateGyro(store.cfg().mpu);
+            if (ok) store.saveRadio();
+            Serial.printf("MPU gyro cal=%s bias=[%.2f, %.2f, %.2f] dps (saved)\n",
+                          ok ? "OK" : "FAIL",
+                          store.cfg().mpu.gyro_bias[0], store.cfg().mpu.gyro_bias[1], store.cfg().mpu.gyro_bias[2]);
+        } else if (sub && strcmp(sub, "neutral") == 0) {
+            store.cfg().mpu.neutral_roll_deg  = mpu.reading().roll_deg;
+            store.cfg().mpu.neutral_pitch_deg = mpu.reading().pitch_deg;
+            store.saveRadio();
+            Serial.printf("MPU neutral saved: roll=%.1f deg pitch=%.1f deg\n",
+                          store.cfg().mpu.neutral_roll_deg, store.cfg().mpu.neutral_pitch_deg);
+        } else if (sub && strcmp(sub, "axes") == 0) {
+            char *a0 = strtok(nullptr, " ");
+            char *a1 = strtok(nullptr, " ");
+            char *a2 = strtok(nullptr, " ");
+            if (a0 && a1 && a2) {
+                store.cfg().mpu.axis_fwd   = static_cast<int8_t>(atoi(a0));
+                store.cfg().mpu.axis_right = static_cast<int8_t>(atoi(a1));
+                store.cfg().mpu.axis_up    = static_cast<int8_t>(atoi(a2));
+                store.saveRadio();
+            }
+            Serial.printf("MPU axes fwd=%d right=%d up=%d\n",
+                          store.cfg().mpu.axis_fwd, store.cfg().mpu.axis_right, store.cfg().mpu.axis_up);
+        } else {
+            const auto &r = mpu.reading();
+            if (!r.present) {
+                Serial.println(F("MPU-6050 not detected (try 'mpu scan')"));
+            } else {
+                Serial.printf("MPU 0x%02X WHO=0x%02X INT=%d T=%.1fC | CHIP a=[%+.3f %+.3f %+.3f]g g=[%+.1f %+.1f %+.1f]dps\n",
+                              r.addr, r.who_am_i, r.int_seen ? 1 : 0, r.temp_c,
+                              r.ax_g, r.ay_g, r.az_g, r.gx_dps, r.gy_dps, r.gz_dps);
+                Serial.printf("  RADIO roll=%+.1f(rel %+.1f) pitch=%+.1f(rel %+.1f) yaw_rate=%+.1fdps | norm=[%d %d %d]\n",
+                              r.roll_deg, r.rel_roll_deg, r.pitch_deg, r.rel_pitch_deg,
+                              r.world_yaw_dps, r.norm_roll, r.norm_pitch, r.norm_yaw_rate);
+            }
+        }
     } else if (strcmp(tok, "swim") == 0) {
         char *sub = strtok(nullptr, " ");
         if (sub && strcmp(sub, "reset") == 0) {
@@ -457,6 +501,12 @@ void setup() {
     Serial.printf("OLED: %s (0x%02X, 128x%u, flip=%u)\n",
                   oled.isPresent() ? "OK" : "not detected",
                   oled.address(), store.cfg().oled_height, store.cfg().oled_flip);
+    mpu.begin();
+    web.setImuDriver(&mpu);
+    Serial.printf("MPU-6050: %s (0x%02X, WHO=0x%02X, axes=[%d,%d,%d])\n",
+                  mpu.isPresent() ? "OK" : "not detected",
+                  mpu.reading().addr, mpu.reading().who_am_i,
+                  store.cfg().mpu.axis_fwd, store.cfg().mpu.axis_right, store.cfg().mpu.axis_up);
     tqi.begin();
     store.syncToStm8(tqi);
     syncCrsfFromActiveModel();
@@ -476,11 +526,17 @@ void setup() {
 
 void loop() {
     tqi.update();
+    mpu.update(store.cfg().mpu);
     bat.update(store.cfg().vbat_warn_mv, store.cfg().vbat_crit_mv, store.cfg().vbat_scale_pm);
     web.setBatteryTelemetry(bat.status().mv, bat.status().pct, bat.status().usb_only,
                             bat.status().low_warn, bat.status().critical,
                             oled.isPresent(), oled.address());
-    store.evaluate(tqi.input(), tqi.isFresh(), mixer_out);
+    const auto &mr = mpu.reading();
+    const int16_t mpu_in[6] = {
+        mr.norm_roll, mr.norm_pitch, mr.norm_yaw_rate,
+        mr.norm_gx, mr.norm_gy, mr.norm_gz
+    };
+    store.evaluate(tqi.input(), tqi.isFresh(), mixer_out, mr.present ? mpu_in : nullptr);
     syncCrsfFromActiveModel();
     crsf.update(mixer_out);
     oled.configure(store.cfg().oled_height, store.cfg().oled_flip != 0);

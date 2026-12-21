@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include "tqi_uart.h"
+#include "mpu6050.h"
 
 /* ── EdgeTX-inspired model & mixer limits ───────────────────────────────── */
 static constexpr uint8_t  MAX_MODELS     = 8;
@@ -110,6 +111,7 @@ struct RadioConfig {
     uint16_t    vbat_scale_pm;             // Divider calibration permille (default 1000 = 1.000x)
     uint8_t     oled_height;               // 32 (half-height default) or 64
     uint8_t     oled_flip;                 // 1 = 180 deg upside-down (default), 0 = normal
+    MpuCal      mpu;                       // MPU-6050 axis map, gyro bias & neutral grip pose
     InputCal    cal[NUM_ANALOG_IN];
     ThrottleCal thr_cal;
     ModelConfig models[MAX_MODELS];
@@ -148,7 +150,7 @@ public:
     size_t fsTotalBytes() const;
     bool   fsReady() const { return _fs_ok; }
 
-    void evaluate(const TqiInput &in, bool fresh, MixerOutputs &out);
+    void evaluate(const TqiInput &in, bool fresh, MixerOutputs &out, const int16_t mpu_in[6] = nullptr);
     void syncCalToStm8(TqiUart &uart) const;
     void syncToStm8(TqiUart &uart) const;
     bool activeModelUsesMpu() const;

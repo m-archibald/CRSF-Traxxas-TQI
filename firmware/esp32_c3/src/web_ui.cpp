@@ -279,6 +279,8 @@ void TqiWebUi::registerRoutes() {
     _server.on("/api/wifi/sta", HTTP_POST, [this]() { handleWifiSta(); });
     _server.on("/api/wifi/scan", HTTP_POST, [this]() { handleWifiScan(); });
     _server.on("/api/hw/cfg", HTTP_POST, [this]() { handleHwCfg(); });
+    _server.on("/api/imu/cal", HTTP_POST, [this]() { handleImuCal(); });
+    _server.on("/api/imu/neutral", HTTP_POST, [this]() { handleImuNeutral(); });
     _server.on("/api/boot", HTTP_POST, [this]() { handleBoot(); });
     _server.on("/api/swim/probe", HTTP_POST, [this]() { handleSwimProbe(); });
     _server.on("/api/fw/stm8", HTTP_POST,
@@ -340,6 +342,8 @@ void TqiWebUi::handleGetState() {
         "\"wifi_host\":\"%s\",\"ota_busy\":%s,"
         "\"bat_mv\":%u,\"bat_pct\":%u,\"bat_usb\":%s,\"bat_warn\":%s,\"bat_crit\":%s,"
         "\"oled_ok\":%s,\"oled_addr\":\"0x%02X\",\"oled_h\":%u,\"oled_flip\":%u,"
+        "\"imu_ok\":%s,\"imu_int\":%s,\"imu_r\":%.1f,\"imu_p\":%.1f,\"imu_yr\":%.1f,"
+        "\"imu_n\":[%d,%d,%d],"
         "\"heap\":%lu,\"fs_ok\":%s,\"fs_used\":%lu,\"fs_total\":%lu,"
         "\"sync_q\":%u,\"sync_ok\":%lu,\"sync_err\":%lu,"
         "\"crsf\":%s,\"crsf_baud\":%lu,\"crsf_rate\":%u,\"crsf_sync\":%s,"
@@ -364,6 +368,14 @@ void TqiWebUi::handleGetState() {
         _bat_warn ? "true" : "false", _bat_crit ? "true" : "false",
         _oled_ok ? "true" : "false", _oled_addr,
         _store.cfg().oled_height, _store.cfg().oled_flip,
+        (_mpu && _mpu->isPresent()) ? "true" : "false",
+        (_mpu && _mpu->reading().int_seen) ? "true" : "false",
+        _mpu ? _mpu->reading().rel_roll_deg : 0.0f,
+        _mpu ? _mpu->reading().rel_pitch_deg : 0.0f,
+        _mpu ? _mpu->reading().world_yaw_dps : 0.0f,
+        _mpu ? _mpu->reading().norm_roll : 0,
+        _mpu ? _mpu->reading().norm_pitch : 0,
+        _mpu ? _mpu->reading().norm_yaw_rate : 0,
         static_cast<unsigned long>(ESP.getFreeHeap()),
         _store.fsReady() ? "true" : "false",
         static_cast<unsigned long>(_store.fsUsedBytes()),
@@ -707,6 +719,21 @@ void TqiWebUi::handleWifiPower() {
         return sendJsonErr(400, "Bad qdbm (8..78)");
     }
     setWifiPower(static_cast<uint8_t>(qdbm));
+    _store.saveRadio();
+    sendJsonOk();
+}
+
+void TqiWebUi::handleImuCal() {
+    if (!_mpu || !_mpu->isPresent()) return sendJsonErr(404, "MPU-6050 not detected");
+    if (!_mpu->calibrateGyro(_store.cfg().mpu)) return sendJsonErr(500, "Gyro calibration failed");
+    _store.saveRadio();
+    sendJsonOk();
+}
+
+void TqiWebUi::handleImuNeutral() {
+    if (!_mpu || !_mpu->isPresent()) return sendJsonErr(404, "MPU-6050 not detected");
+    _store.cfg().mpu.neutral_roll_deg  = _mpu->reading().roll_deg;
+    _store.cfg().mpu.neutral_pitch_deg = _mpu->reading().pitch_deg;
     _store.saveRadio();
     sendJsonOk();
 }

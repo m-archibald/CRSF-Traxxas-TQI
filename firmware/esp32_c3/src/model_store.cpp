@@ -163,6 +163,11 @@ void ModelStore::resetAllDefaults() {
     _cfg.vbat_scale_pm = 1000; // 1.000x exact 20k/6.8k ratio
     _cfg.oled_height   = 32;   // half-height 128x32 default
     _cfg.oled_flip     = 1;    // mounted upside down (180 deg)
+    // Right-side-down rest vector gave a=[-0.291, -0.026, +1.148]g -> right = -Z_chip
+    _cfg.mpu           = {};
+    _cfg.mpu.axis_fwd   = -2;
+    _cfg.mpu.axis_right = -3;
+    _cfg.mpu.axis_up    = -1;
 
     // Hardware cal seeded from README.md measurements (all models start empty!)
     _cfg.cal[0] = {  40, 469, 1006, 8 }; // ST (PB0)
@@ -237,6 +242,22 @@ bool ModelStore::loadRadio() {
     if (getIntIn(s, "oled_flip", 0, end, v)) {
         _cfg.oled_flip = v ? 1 : 0;
     }
+    int32_t ax[3] = { _cfg.mpu.axis_fwd, _cfg.mpu.axis_right, _cfg.mpu.axis_up };
+    getIntArrayIn(s, "imu_axes", 0, end, ax, 3);
+    if (ax[0] >= -3 && ax[0] <= 3 && ax[0] != 0) _cfg.mpu.axis_fwd   = static_cast<int8_t>(ax[0]);
+    if (ax[1] >= -3 && ax[1] <= 3 && ax[1] != 0) _cfg.mpu.axis_right = static_cast<int8_t>(ax[1]);
+    if (ax[2] >= -3 && ax[2] <= 3 && ax[2] != 0) _cfg.mpu.axis_up    = static_cast<int8_t>(ax[2]);
+    int32_t gb[3] = { 0, 0, 0 };
+    if (findKeyIn(s, "imu_gbias", 0, end) >= 0) {
+        getIntArrayIn(s, "imu_gbias", 0, end, gb, 3);
+        _cfg.mpu.gyro_bias[0] = gb[0] * 0.01f;
+        _cfg.mpu.gyro_bias[1] = gb[1] * 0.01f;
+        _cfg.mpu.gyro_bias[2] = gb[2] * 0.01f;
+    }
+    if (getIntIn(s, "imu_nroll", 0, end, v))     _cfg.mpu.neutral_roll_deg  = v * 0.1f;
+    if (getIntIn(s, "imu_npitch", 0, end, v))    _cfg.mpu.neutral_pitch_deg = v * 0.1f;
+    if (getIntIn(s, "imu_tilt_full", 0, end, v) && v >= 10 && v <= 90) _cfg.mpu.tilt_full_deg = static_cast<float>(v);
+    if (getIntIn(s, "imu_yaw_full", 0, end, v) && v >= 20 && v <= 400) _cfg.mpu.yaw_full_dps  = static_cast<float>(v);
     for (uint8_t i = 0; i < NUM_ANALOG_IN; ++i) {
         char key[8];
         snprintf(key, sizeof(key), "cal%u", i);
@@ -297,6 +318,15 @@ bool ModelStore::saveRadio() {
     s += ",\"vbat_scale\":"; s += _cfg.vbat_scale_pm;
     s += ",\"oled_h\":"; s += _cfg.oled_height;
     s += ",\"oled_flip\":"; s += _cfg.oled_flip;
+    s += ",\"imu_axes\":["; s += _cfg.mpu.axis_fwd; s += ','; s += _cfg.mpu.axis_right; s += ','; s += _cfg.mpu.axis_up; s += ']';
+    s += ",\"imu_gbias\":[";
+    s += static_cast<int32_t>(_cfg.mpu.gyro_bias[0] * 100.0f); s += ',';
+    s += static_cast<int32_t>(_cfg.mpu.gyro_bias[1] * 100.0f); s += ',';
+    s += static_cast<int32_t>(_cfg.mpu.gyro_bias[2] * 100.0f); s += ']';
+    s += ",\"imu_nroll\":"; s += static_cast<int32_t>(_cfg.mpu.neutral_roll_deg * 10.0f);
+    s += ",\"imu_npitch\":"; s += static_cast<int32_t>(_cfg.mpu.neutral_pitch_deg * 10.0f);
+    s += ",\"imu_tilt_full\":"; s += static_cast<int32_t>(_cfg.mpu.tilt_full_deg);
+    s += ",\"imu_yaw_full\":"; s += static_cast<int32_t>(_cfg.mpu.yaw_full_dps);
     for (uint8_t i = 0; i < NUM_ANALOG_IN; ++i) {
         s += ",\"cal"; s += i; s += "\":[";
         s += _cfg.cal[i].min_raw; s += ',';
@@ -560,7 +590,7 @@ bool ModelStore::gateOpen(uint8_t gate, const TqiInput &in) const {
     }
 }
 
-void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out) {
+void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out, const int16_t mpu_in[6]) {
     bool thr_safe = false;
     out.failsafe = !fresh;
     out.uses_mpu = activeModelUsesMpu();
@@ -572,9 +602,10 @@ void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out) {
     out.src_norm[SRC_FN]   = fresh ? mapLinear(in.function_knob, _cfg.cal[3]) : 0;
     out.src_norm[SRC_SW]   = (fresh && in.rocker) ? 1000 : -1000;
     out.src_norm[SRC_MAX]  = 1000;
-    // MPU-6050 hooks (zero until IMU driver is added)
-    for (uint8_t i = SRC_MPU_X; i <= SRC_MPU_GZ; ++i) {
-        out.src_norm[i] = 0;
+    // Live fused MPU-6050 DJI-style motion controller sources:
+    //   [0]=ROLL, [1]=PITCH, [2]=YAW_RATE (world-Z gravity-aligned), [3..5]=GX/GY/GZ
+    for (uint8_t i = 0; i < 6; ++i) {
+        out.src_norm[SRC_MPU_X + i] = mpu_in ? mpu_in[i] : 0;
     }
 
     out.thr_mode = _thr_mode;

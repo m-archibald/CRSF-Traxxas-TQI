@@ -132,7 +132,7 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
     <div class="card" id="mixList"></div>
     <div id="overChNotice" class="notice" style="display:none"></div>
     <div id="mpuNotice" class="notice" style="display:none">
-      Active model uses an <b>MPU-6050</b> hook source. IMU sampling isn't wired yet (reads 0 until I²C driver is added), and high-rate ESP32→STM8 <code>CMD_SET_EXT_IN</code> forwarding is already hooked.
+      Active model uses fused <b>MPU-6050</b> motion-controller inputs (<code>IMU_ROLL</code>, <code>IMU_PITCH</code>, gravity-aligned <code>IMU_YAW_R</code>). Calibrate gyro zero &amp; neutral grip pose on the <b>Inputs</b> tab!
     </div>
 
     <h2>Channel Limits & Reverse</h2>
@@ -156,6 +156,17 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
     <div class="card">
       <b>Buttons & Switches</b>
       <div class="row" style="margin-top:8px" id="btnPills"></div>
+    </div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <b>Motion Controller (MPU-6050 Fused)</b>
+        <span id="imuBadge" class="pill">--</span>
+      </div>
+      <div id="imuBars"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="sm" onclick="post('/api/imu/cal',{})">Calibrate Gyro Zero (Hold Still)</button>
+        <button class="sm ok" onclick="post('/api/imu/neutral',{})">Set Neutral Grip Pose</button>
+      </div>
     </div>
   </section>
 
@@ -430,9 +441,9 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
 <script>
 const SRCS = [
   'NONE','ST','TH','TR','FN','SW','MAX',
-  'MPU_X (hook)','MPU_Y (hook)','MPU_Z (hook)','MPU_GX (hook)','MPU_GY (hook)','MPU_GZ (hook)'
+  'IMU_ROLL (tilt)','IMU_PITCH (tilt)','IMU_YAW_R (turn)','IMU_GX','IMU_GY','IMU_GZ'
 ];
-const SRC_SHORT = ['NONE','ST','TH','TR','FN','SW','MAX','MPUX','MPUY','MPUZ','GYRX','GYRY','GYRZ'];
+const SRC_SHORT = ['NONE','ST','TH','TR','FN','SW','MAX','ROLL','PTCH','YAWR','GYRX','GYRY','GYRZ'];
 const OPS   = ['+','×','='];
 const GATES = ['ALWAYS','SW=ON','SW=OFF'];
 const MODS  = [
@@ -962,6 +973,26 @@ function renderLive(){
     el('span',{class:'pill'+(STATE.btns[2]?' acc':'')}, `SET (UI): ${STATE.btns[2]?'DOWN':'UP'}`),
     el('span',{class:'pill'+(STATE.hb?' ok':' bad')}, `STM8 HB: ${STATE.hb?'OK':'WAIT'}`)
   );
+
+  const ibg = document.getElementById('imuBadge');
+  const imb = document.getElementById('imuBars');
+  if(ibg && imb){
+    ibg.textContent = STATE.imu_ok ? (STATE.imu_int ? 'MPU OK (INT)' : 'MPU OK (POLL)') : 'NOT FOUND';
+    ibg.className = 'pill ' + (STATE.imu_ok ? 'ok' : '');
+    imb.replaceChildren();
+    if(STATE.imu_ok){
+      const rows = [
+        ['ROLL',  `${(STATE.imu_r||0).toFixed(1)}°`,  (STATE.imu_n&&STATE.imu_n[0])||0],
+        ['PITCH', `${(STATE.imu_p||0).toFixed(1)}°`,  (STATE.imu_n&&STATE.imu_n[1])||0],
+        ['YAWR',  `${(STATE.imu_yr||0).toFixed(0)}°/s`, (STATE.imu_n&&STATE.imu_n[2])||0],
+      ];
+      rows.forEach(([nm, txt, val])=>{
+        const pct = Math.abs(val)/20;
+        const left = val>=0 ? 50 : 50-pct;
+        imb.append(el('div',{class:'chrow'}, nm, el('div',{class:'barwrap'}, el('div',{class:'mid'}), el('div',{class:'fill'+(val<0?' neg':''),style:`left:${left}%;width:${pct}%`})), txt));
+      });
+    }
+  }
 
   const bb = document.getElementById('bindBadge');
   if(bb){
