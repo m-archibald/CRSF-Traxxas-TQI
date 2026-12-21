@@ -752,6 +752,7 @@ function renderLive(){
     el('b',null,'STM8 FW'), el('span',null,`v${STATE.fw}  OPTBL=${STATE.optbl?'ON':'OFF'}  CYRF=${STATE.cyrf?'ON':'OFF'} (SPI ${STATE.cyrf_ok?'OK':'--'})`),
     el('b',null,'LEDs'), el('span',null,`Green ${STATE.gd}% (${STATE.gon}/${STATE.goff}ms) • Red ${STATE.rd}% (${STATE.ron}/${STATE.roff}ms)`),
     el('b',null,'MCU UID'), el('span',null, STATE.uid || '(click Query Info)'),
+    el('b',null,'Storage'), el('span',null, STATE.fs_ok ? `LittleFS ${Math.round((STATE.fs_used||0)/1024)} / ${Math.round((STATE.fs_total||0)/1024)} KB (survives OTA)` : 'LittleFS ERR'),
     el('b',null,'Wi-Fi TX'), el('span',null, `${(STATE.wifi_pwr/4).toFixed(1)} dBm  •  heap ${STATE.heap} B`)
   );
 }

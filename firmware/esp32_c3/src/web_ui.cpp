@@ -176,7 +176,7 @@ void TqiWebUi::handleGetState() {
         "],\"thr_mode\":%u,\"thr_safe\":%s,"
         "\"fw\":\"%u.%u\",\"optbl\":%s,\"cyrf\":%s,\"cyrf_ok\":%s,\"binding\":%s,"
         "\"gd\":%u,\"gon\":%u,\"goff\":%u,\"rd\":%u,\"ron\":%u,\"roff\":%u,"
-        "\"uid\":\"%s\",\"wifi_pwr\":%u,\"heap\":%lu,"
+        "\"uid\":\"%s\",\"wifi_pwr\":%u,\"heap\":%lu,\"fs_ok\":%s,\"fs_used\":%lu,\"fs_total\":%lu,"
         "\"sync_q\":%u,\"sync_ok\":%lu,\"sync_err\":%lu,"
         "\"crsf\":%s,\"crsf_baud\":%lu,\"crsf_rate\":%u,\"crsf_sync\":%s,"
         "\"crsf_int\":%lu,\"crsf_off\":%ld,\"crsf_sup\":%s,\"crsf_tx\":%lu,"
@@ -191,6 +191,9 @@ void TqiWebUi::handleGetState() {
         s.red_duty, s.red_on_ms, s.red_off_ms,
         uid, _store.cfg().wifi_tx_power_quarter_dbm,
         static_cast<unsigned long>(ESP.getFreeHeap()),
+        _store.fsReady() ? "true" : "false",
+        static_cast<unsigned long>(_store.fsUsedBytes()),
+        static_cast<unsigned long>(_store.fsTotalBytes()),
         _uart.syncPending(), _uart.syncOkCount(), _uart.syncErrCount(),
         cs.active ? "true" : "false", cs.baud, cs.eff_rate_hz,
         cs.sync_locked ? "true" : "false",
@@ -261,7 +264,7 @@ void TqiWebUi::handleModelSelect() {
         return sendJsonErr(400, "Bad model index");
     }
     _store.setActiveModel(static_cast<uint8_t>(idx));
-    _store.save();
+    _store.saveRadio();
     _store.syncToStm8(_uart);
     sendJsonOk();
 }
@@ -276,7 +279,8 @@ void TqiWebUi::handleModelCreate() {
     jsonGetStr(body, "name", name, sizeof(name));
     _store.createModel(static_cast<uint8_t>(idx), name);
     _store.setActiveModel(static_cast<uint8_t>(idx));
-    _store.save();
+    _store.saveModel(static_cast<uint8_t>(idx));
+    _store.saveRadio();
     _store.syncToStm8(_uart);
     sendJsonOk();
 }
@@ -292,7 +296,7 @@ void TqiWebUi::handleModelRename() {
     _store.cfg().models[idx].used = 1;
     strncpy(_store.cfg().models[idx].name, name, MODEL_NAME_LEN - 1);
     _store.cfg().models[idx].name[MODEL_NAME_LEN - 1] = '\0';
-    _store.save();
+    _store.saveModel(static_cast<uint8_t>(idx));
     sendJsonOk();
 }
 
@@ -303,7 +307,7 @@ void TqiWebUi::handleModelDup() {
         !_store.duplicateModel(static_cast<uint8_t>(src), static_cast<uint8_t>(dst))) {
         return sendJsonErr(400, "Bad duplicate args");
     }
-    _store.save();
+    _store.saveModel(static_cast<uint8_t>(dst));
     sendJsonOk();
 }
 
@@ -313,7 +317,7 @@ void TqiWebUi::handleModelReset() {
         return sendJsonErr(400, "Bad index");
     }
     _store.clearModel(static_cast<uint8_t>(idx));
-    _store.save();
+    _store.saveModel(static_cast<uint8_t>(idx));
     if (idx == _store.activeIndex()) _store.syncToStm8(_uart);
     sendJsonOk();
 }
@@ -348,7 +352,7 @@ void TqiWebUi::handleModelModule() {
     m.crsf_baud_idx   = static_cast<uint8_t>(crsf_baud);
     m.crsf_rate_hz    = static_cast<uint16_t>(crsf_rate);
     m.crsf_phase_lock = crsf_lock ? 1 : 0;
-    _store.save();
+    _store.saveModel(_store.activeIndex());
     _store.syncToStm8(_uart);
     if (m.module_type == MOD_ELRS_MLRS) {
         _crsf.begin(m.crsf_baud_idx, m.crsf_rate_hz, m.crsf_phase_lock != 0);
@@ -399,7 +403,7 @@ void TqiWebUi::handleMixSave() {
     ml.expo   = static_cast<int8_t>(expo);
     strncpy(ml.name, name, MIX_NAME_LEN - 1);
     ml.name[MIX_NAME_LEN - 1] = '\0';
-    _store.save();
+    _store.saveModel(_store.activeIndex());
     _store.syncToStm8(_uart);
     sendJsonOk();
 }
@@ -414,7 +418,7 @@ void TqiWebUi::handleMixDel() {
         m.mixes[i] = m.mixes[i + 1];
     }
     m.mix_count--;
-    _store.save();
+    _store.saveModel(_store.activeIndex());
     _store.syncToStm8(_uart);
     sendJsonOk();
 }
@@ -438,7 +442,7 @@ void TqiWebUi::handleChLim() {
     m.ch_min[ch]  = static_cast<uint16_t>(mn);
     m.ch_max[ch]  = static_cast<uint16_t>(mx);
     m.ch_rev[ch]  = rev ? 1 : 0;
-    _store.save();
+    _store.saveModel(_store.activeIndex());
     sendJsonOk();
 }
 
@@ -458,7 +462,7 @@ void TqiWebUi::handleCalIn() {
     else if (strcmp(which, "mid") == 0) c.mid_raw = raw;
     else if (strcmp(which, "max") == 0) c.max_raw = raw;
     else return sendJsonErr(400, "Bad which");
-    _store.save();
+    _store.saveRadio();
     _store.syncCalToStm8(_uart);
     sendJsonOk();
 }
@@ -476,7 +480,7 @@ void TqiWebUi::handleCalThr() {
     else if (strcmp(which, "m50") == 0) { t.mid_50_50 = raw; _store.rearmThrottleDetect(); }
     else if (strcmp(which, "m70") == 0) { t.mid_70_30 = raw; _store.rearmThrottleDetect(); }
     else return sendJsonErr(400, "Bad which");
-    _store.save();
+    _store.saveRadio();
     _store.syncCalToStm8(_uart);
     sendJsonOk();
 }
@@ -512,7 +516,7 @@ void TqiWebUi::handleWifiPower() {
         return sendJsonErr(400, "Bad qdbm (8..78)");
     }
     setWifiPower(static_cast<uint8_t>(qdbm));
-    _store.save();
+    _store.saveRadio();
     sendJsonOk();
 }
 

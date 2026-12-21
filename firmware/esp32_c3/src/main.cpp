@@ -66,7 +66,8 @@ static void handleConsoleLine(char *line) {
         char *arg = strtok(nullptr, " ");
         int idx = arg ? atoi(arg) - 1 : -1;
         if (store.setActiveModel(static_cast<uint8_t>(idx))) {
-            store.save();
+            store.saveRadio();
+            store.syncToStm8(tqi);
             Serial.printf("Active model -> %d: %s\n", idx + 1, store.activeModel().name);
         } else {
             Serial.println(F("Usage: model <1-8>"));

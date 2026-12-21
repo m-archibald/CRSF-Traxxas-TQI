@@ -1,29 +1,140 @@
 #include "model_store.h"
-#include <Preferences.h>
+#include <LittleFS.h>
 #include <string.h>
 #include <stdlib.h>
 
 namespace {
-constexpr uint32_t CFG_MAGIC   = 0x54514935UL; // "TQI5" (No Pulses only for failsafe)
-constexpr uint8_t  CFG_VERSION = 5;
-constexpr const char *NVS_NS   = "tqi_cfg";
-constexpr const char *NVS_KEY  = "radio";
+constexpr uint32_t    CFG_MAGIC    = 0x54514935UL; // "TQI5"
+constexpr uint8_t     CFG_VERSION  = 5;
+constexpr const char *RADIO_PATH   = "/radio.json";
+constexpr const char *MODELS_DIR   = "/models";
 
 inline int16_t clamp16(int32_t v, int16_t lo, int16_t hi) {
     if (v < lo) return lo;
     if (v > hi) return hi;
     return static_cast<int16_t>(v);
 }
+
+void appendJsonStr(String &s, const char *src) {
+    s += '"';
+    for (const char *p = src; *p; ++p) {
+        if (*p == '"' || *p == '\\') { s += '\\'; s += *p; }
+        else if (*p >= 0x20 && *p <= 0x7E) s += *p;
+    }
+    s += '"';
+}
+
+// Find `"key":` inside s[start..end), returning index of first non-space char after ':'
+int findKeyIn(const String &s, const char *key, int start, int end) {
+    char pat[36];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const size_t pat_len = strlen(pat);
+    int pos = start;
+    while (pos < end) {
+        int idx = s.indexOf(pat, pos);
+        if (idx < 0 || idx >= end) return -1;
+        int p = idx + static_cast<int>(pat_len);
+        while (p < end && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r')) p++;
+        if (p < end && s[p] == ':') {
+            p++;
+            while (p < end && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r')) p++;
+            return p;
+        }
+        pos = idx + static_cast<int>(pat_len);
+    }
+    return -1;
+}
+
+bool getIntIn(const String &s, const char *key, int start, int end, int32_t &out) {
+    int p = findKeyIn(s, key, start, end);
+    if (p < 0) return false;
+    char *endp = nullptr;
+    long v = strtol(s.c_str() + p, &endp, 10);
+    if (endp == s.c_str() + p) return false;
+    out = static_cast<int32_t>(v);
+    return true;
+}
+
+bool getStrIn(const String &s, const char *key, int start, int end, char *out, size_t max_len) {
+    int p = findKeyIn(s, key, start, end);
+    if (p < 0 || p >= end || s[p] != '"') return false;
+    p++;
+    size_t n = 0;
+    while (p < end && s[p] != '"' && n < max_len - 1) {
+        char c = s[p++];
+        if (c == '\\' && p < end) c = s[p++];
+        if (c >= 0x20 && c <= 0x7E) out[n++] = c;
+    }
+    out[n] = '\0';
+    return true;
+}
+
+template <typename T>
+void getIntArrayIn(const String &s, const char *key, int start, int end, T *arr, size_t max_n) {
+    int p = findKeyIn(s, key, start, end);
+    if (p < 0 || p >= end || s[p] != '[') return;
+    p++;
+    size_t i = 0;
+    while (p < end && s[p] != ']' && i < max_n) {
+        while (p < end && (s[p] == ' ' || s[p] == ',' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r')) p++;
+        if (p >= end || s[p] == ']') break;
+        char *endp = nullptr;
+        long v = strtol(s.c_str() + p, &endp, 10);
+        if (endp == s.c_str() + p) break;
+        arr[i++] = static_cast<T>(v);
+        p = static_cast<int>(endp - s.c_str());
+    }
+}
+
+void modelPath(uint8_t idx, char *out, size_t max_len) {
+    snprintf(out, max_len, "%s/%u.json", MODELS_DIR, idx);
+}
+
+bool readFileToString(const char *path, String &out) {
+    if (!LittleFS.exists(path)) return false;
+    File f = LittleFS.open(path, "r");
+    if (!f) return false;
+    out = f.readString();
+    f.close();
+    return out.length() > 0;
+}
+
+void parseMixes(const String &s, int start, int end, ModelConfig &m) {
+    m.mix_count = 0;
+    int p = findKeyIn(s, "mixes", start, end);
+    if (p < 0 || p >= end || s[p] != '[') return;
+    p++;
+    while (p < end && m.mix_count < MAX_MIXES) {
+        int obj_s = s.indexOf('{', p);
+        int arr_e = s.indexOf(']', p);
+        if (obj_s < 0 || obj_s >= end || (arr_e >= 0 && arr_e < obj_s)) break;
+        int obj_e = s.indexOf('}', obj_s + 1);
+        if (obj_e < 0 || obj_e > end) break;
+
+        MixLine &ml = m.mixes[m.mix_count];
+        memset(&ml, 0, sizeof(ml));
+        int32_t v = 0;
+        if (getIntIn(s, "ch", obj_s, obj_e, v))     ml.ch     = static_cast<uint8_t>(clamp16(v, 0, NUM_OUTPUT_CH - 1));
+        if (getIntIn(s, "src", obj_s, obj_e, v))    ml.src    = static_cast<uint8_t>(clamp16(v, 0, SRC_COUNT - 1));
+        if (getIntIn(s, "weight", obj_s, obj_e, v)) ml.weight = static_cast<int8_t>(clamp16(v, -100, 100));
+        if (getIntIn(s, "offset", obj_s, obj_e, v)) ml.offset = static_cast<int8_t>(clamp16(v, -100, 100));
+        if (getIntIn(s, "expo", obj_s, obj_e, v))   ml.expo   = static_cast<int8_t>(clamp16(v, -100, 100));
+        if (getIntIn(s, "op", obj_s, obj_e, v))     ml.op     = static_cast<uint8_t>(clamp16(v, 0, OP_REPLACE));
+        if (getIntIn(s, "gate", obj_s, obj_e, v))   ml.gate   = static_cast<uint8_t>(clamp16(v, 0, GATE_SET));
+        getStrIn(s, "name", obj_s, obj_e, ml.name, sizeof(ml.name));
+        m.mix_count++;
+        p = obj_e + 1;
+    }
+}
 } // namespace
 
 void ModelStore::initEmptyModel(ModelConfig &m, uint8_t idx) {
-    (void)idx;
     memset(&m, 0, sizeof(m));
-    m.used          = 0;
-    m.name[0]       = '\0';
-    m.module_type   = MOD_NONE;
-    m.rf_subproto   = 0;  // TQ2
-    m.rf_rx_num     = idx;
+    m.used            = 0;
+    m.name[0]         = '\0';
+    m.module_type     = MOD_NONE;
+    m.rf_subproto     = 0;           // TQ2
+    m.rf_rx_num       = idx;
     m.stm_telem_div   = 1;           // full rate when no RF active
     m.crsf_baud_idx   = 1;           // 400000 baud (EdgeTX default)
     m.crsf_rate_hz    = 250;         // 250 Hz default (up to 1000 Hz on 400k/921.6k)
@@ -55,6 +166,189 @@ void ModelStore::resetAllDefaults() {
         initEmptyModel(_cfg.models[i], i);
     }
     _thr_mode = THR_MODE_UNKNOWN;
+}
+
+size_t ModelStore::fsUsedBytes() const {
+    return _fs_ok ? LittleFS.usedBytes() : 0;
+}
+
+size_t ModelStore::fsTotalBytes() const {
+    return _fs_ok ? LittleFS.totalBytes() : 0;
+}
+
+bool ModelStore::writeAtomic(const char *path, const String &content) {
+    char tmp[48];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    File f = LittleFS.open(tmp, "w");
+    if (!f) return false;
+    size_t written = f.print(content);
+    f.flush();
+    f.close();
+    if (written != content.length()) {
+        LittleFS.remove(tmp);
+        return false;
+    }
+    if (LittleFS.exists(path)) {
+        LittleFS.remove(path);
+    }
+    return LittleFS.rename(tmp, path);
+}
+
+bool ModelStore::loadRadio() {
+    String s;
+    if (!readFileToString(RADIO_PATH, s)) return false;
+    const int end = static_cast<int>(s.length());
+    int32_t v = 0;
+
+    if (getIntIn(s, "active", 0, end, v) && v >= 0 && v < MAX_MODELS) {
+        _cfg.active_model = static_cast<uint8_t>(v);
+    }
+    if (getIntIn(s, "wifi_pwr", 0, end, v) && v >= 8 && v <= 78) {
+        _cfg.wifi_tx_power_quarter_dbm = static_cast<uint8_t>(v);
+    }
+    for (uint8_t i = 0; i < NUM_ANALOG_IN; ++i) {
+        char key[8];
+        snprintf(key, sizeof(key), "cal%u", i);
+        uint16_t a[4] = { _cfg.cal[i].min_raw, _cfg.cal[i].mid_raw, _cfg.cal[i].max_raw, _cfg.cal[i].deadband };
+        getIntArrayIn(s, key, 0, end, a, 4);
+        _cfg.cal[i] = { a[0], a[1], a[2], static_cast<uint8_t>(a[3] > 64 ? 64 : a[3]) };
+    }
+    uint16_t t[6] = {
+        _cfg.thr_cal.full_fwd, _cfg.thr_cal.full_rev, _cfg.thr_cal.mid_50_50,
+        _cfg.thr_cal.mid_70_30, _cfg.thr_cal.window, _cfg.thr_cal.deadband
+    };
+    getIntArrayIn(s, "thr", 0, end, t, 6);
+    _cfg.thr_cal = { t[0], t[1], t[2], t[3], t[4], static_cast<uint8_t>(t[5] > 64 ? 64 : t[5]) };
+    return true;
+}
+
+bool ModelStore::loadModel(uint8_t idx) {
+    if (idx >= MAX_MODELS) return false;
+    char path[32];
+    modelPath(idx, path, sizeof(path));
+    String s;
+    if (!readFileToString(path, s)) return false;
+
+    ModelConfig &m = _cfg.models[idx];
+    initEmptyModel(m, idx); // defaults cover any newly-added fields in future firmware
+
+    const int end = static_cast<int>(s.length());
+    int32_t v = 0;
+    if (getIntIn(s, "used", 0, end, v))      m.used = v ? 1 : 0;
+    getStrIn(s, "name", 0, end, m.name, sizeof(m.name));
+    if (getIntIn(s, "mod", 0, end, v))       m.module_type = static_cast<uint8_t>(clamp16(v, 0, MOD_ELRS_MLRS));
+    if (getIntIn(s, "subproto", 0, end, v))  m.rf_subproto = static_cast<uint8_t>(clamp16(v, 0, 2));
+    if (getIntIn(s, "rxnum", 0, end, v))     m.rf_rx_num = static_cast<uint8_t>(clamp16(v, 0, 15));
+    if (getIntIn(s, "tdiv", 0, end, v))      m.stm_telem_div = static_cast<uint8_t>(clamp16(v, 1, 250));
+    if (getIntIn(s, "crsf_baud", 0, end, v)) m.crsf_baud_idx = static_cast<uint8_t>(clamp16(v, 0, 2));
+    if (getIntIn(s, "crsf_rate", 0, end, v)) m.crsf_rate_hz = static_cast<uint16_t>(clamp16(v, 50, 1000));
+    if (getIntIn(s, "crsf_lock", 0, end, v)) m.crsf_phase_lock = v ? 1 : 0;
+
+    getIntArrayIn(s, "sub", 0, end, m.subtrim, NUM_OUTPUT_CH);
+    getIntArrayIn(s, "min", 0, end, m.ch_min, NUM_OUTPUT_CH);
+    getIntArrayIn(s, "max", 0, end, m.ch_max, NUM_OUTPUT_CH);
+    getIntArrayIn(s, "rev", 0, end, m.ch_rev, NUM_OUTPUT_CH);
+    parseMixes(s, 0, end, m);
+    return true;
+}
+
+bool ModelStore::saveRadio() {
+    if (!_fs_ok) return false;
+    String s;
+    s.reserve(256);
+    s += "{\"v\":1,\"active\":"; s += _cfg.active_model;
+    s += ",\"wifi_pwr\":"; s += _cfg.wifi_tx_power_quarter_dbm;
+    for (uint8_t i = 0; i < NUM_ANALOG_IN; ++i) {
+        s += ",\"cal"; s += i; s += "\":[";
+        s += _cfg.cal[i].min_raw; s += ',';
+        s += _cfg.cal[i].mid_raw; s += ',';
+        s += _cfg.cal[i].max_raw; s += ',';
+        s += _cfg.cal[i].deadband; s += ']';
+    }
+    s += ",\"thr\":[";
+    s += _cfg.thr_cal.full_fwd; s += ',';
+    s += _cfg.thr_cal.full_rev; s += ',';
+    s += _cfg.thr_cal.mid_50_50; s += ',';
+    s += _cfg.thr_cal.mid_70_30; s += ',';
+    s += _cfg.thr_cal.window; s += ',';
+    s += _cfg.thr_cal.deadband; s += "]}";
+    return writeAtomic(RADIO_PATH, s);
+}
+
+bool ModelStore::saveModel(uint8_t idx) {
+    if (!_fs_ok || idx >= MAX_MODELS) return false;
+    if (!LittleFS.exists(MODELS_DIR)) {
+        LittleFS.mkdir(MODELS_DIR);
+    }
+    char path[32];
+    modelPath(idx, path, sizeof(path));
+    const ModelConfig &m = _cfg.models[idx];
+    if (!m.used) {
+        if (LittleFS.exists(path)) return LittleFS.remove(path);
+        return true;
+    }
+
+    String s;
+    s.reserve(1024);
+    s += "{\"v\":1,\"used\":1,\"name\":"; appendJsonStr(s, m.name);
+    s += ",\"mod\":"; s += m.module_type;
+    s += ",\"subproto\":"; s += m.rf_subproto;
+    s += ",\"rxnum\":"; s += m.rf_rx_num;
+    s += ",\"tdiv\":"; s += m.stm_telem_div;
+    s += ",\"crsf_baud\":"; s += m.crsf_baud_idx;
+    s += ",\"crsf_rate\":"; s += m.crsf_rate_hz;
+    s += ",\"crsf_lock\":"; s += m.crsf_phase_lock;
+    s += ",\"sub\":[";
+    for (uint8_t k = 0; k < NUM_OUTPUT_CH; ++k) { if (k) s += ','; s += m.subtrim[k]; }
+    s += "],\"min\":[";
+    for (uint8_t k = 0; k < NUM_OUTPUT_CH; ++k) { if (k) s += ','; s += m.ch_min[k]; }
+    s += "],\"max\":[";
+    for (uint8_t k = 0; k < NUM_OUTPUT_CH; ++k) { if (k) s += ','; s += m.ch_max[k]; }
+    s += "],\"rev\":[";
+    for (uint8_t k = 0; k < NUM_OUTPUT_CH; ++k) { if (k) s += ','; s += m.ch_rev[k]; }
+    s += "],\"mixes\":[";
+    uint8_t cnt = (m.mix_count <= MAX_MIXES) ? m.mix_count : MAX_MIXES;
+    for (uint8_t k = 0; k < cnt; ++k) {
+        if (k) s += ',';
+        const MixLine &ml = m.mixes[k];
+        s += "{\"ch\":"; s += ml.ch;
+        s += ",\"src\":"; s += ml.src;
+        s += ",\"weight\":"; s += ml.weight;
+        s += ",\"offset\":"; s += ml.offset;
+        s += ",\"expo\":"; s += ml.expo;
+        s += ",\"op\":"; s += ml.op;
+        s += ",\"gate\":"; s += ml.gate;
+        s += ",\"name\":"; appendJsonStr(s, ml.name);
+        s += '}';
+    }
+    s += "]}";
+    return writeAtomic(path, s);
+}
+
+bool ModelStore::save() {
+    bool ok = saveRadio();
+    for (uint8_t i = 0; i < MAX_MODELS; ++i) {
+        ok = saveModel(i) && ok;
+    }
+    return ok;
+}
+
+void ModelStore::begin() {
+    resetAllDefaults();
+    // Mounts existing 1.375 MB data partition (formats on very first boot only).
+    // Completely untouched by USB firmware uploads and OTA app0/app1 updates.
+    _fs_ok = LittleFS.begin(true);
+    if (!_fs_ok) return;
+
+    if (!LittleFS.exists(MODELS_DIR)) {
+        LittleFS.mkdir(MODELS_DIR);
+    }
+    if (!loadRadio()) {
+        saveRadio();
+    }
+    for (uint8_t i = 0; i < MAX_MODELS; ++i) {
+        loadModel(i);
+    }
 }
 
 void ModelStore::clearModel(uint8_t idx) {
@@ -93,37 +387,6 @@ bool ModelStore::setActiveModel(uint8_t idx) {
     if (idx >= MAX_MODELS) return false;
     _cfg.active_model = idx;
     return true;
-}
-
-void ModelStore::begin() {
-    Preferences prefs;
-    if (prefs.begin(NVS_NS, true)) {
-        size_t len = prefs.getBytesLength(NVS_KEY);
-        if (len == sizeof(RadioConfig)) {
-            RadioConfig tmp;
-            if (prefs.getBytes(NVS_KEY, &tmp, sizeof(tmp)) == sizeof(tmp) &&
-                tmp.magic == CFG_MAGIC &&
-                tmp.version == CFG_VERSION &&
-                tmp.active_model < MAX_MODELS) {
-                _cfg = tmp;
-                prefs.end();
-                return;
-            }
-        }
-        prefs.end();
-    }
-    resetAllDefaults();
-    save();
-}
-
-bool ModelStore::save() {
-    _cfg.magic   = CFG_MAGIC;
-    _cfg.version = CFG_VERSION;
-    Preferences prefs;
-    if (!prefs.begin(NVS_NS, false)) return false;
-    size_t written = prefs.putBytes(NVS_KEY, &_cfg, sizeof(_cfg));
-    prefs.end();
-    return written == sizeof(_cfg);
 }
 
 bool ModelStore::activeModelUsesMpu() const {

@@ -129,10 +129,16 @@ class ModelStore {
 public:
     void begin();
     bool save();
+    bool saveRadio();
+    bool saveModel(uint8_t idx);
     void resetAllDefaults();
     void clearModel(uint8_t idx);
     bool createModel(uint8_t idx, const char *name);
     bool duplicateModel(uint8_t src_idx, uint8_t dst_idx);
+
+    size_t fsUsedBytes() const;
+    size_t fsTotalBytes() const;
+    bool   fsReady() const { return _fs_ok; }
 
     void evaluate(const TqiInput &in, bool fresh, MixerOutputs &out);
     void syncCalToStm8(TqiUart &uart) const;
@@ -158,6 +164,11 @@ private:
     int16_t mapThrottle(uint16_t raw, bool fresh, bool &safe);
     bool gateOpen(uint8_t gate, const TqiInput &in) const;
 
+    static bool writeAtomic(const char *path, const String &content);
+    bool loadRadio();
+    bool loadModel(uint8_t idx);
+
     RadioConfig _cfg;
     uint8_t     _thr_mode = THR_MODE_UNKNOWN;
+    bool        _fs_ok    = false;
 };
