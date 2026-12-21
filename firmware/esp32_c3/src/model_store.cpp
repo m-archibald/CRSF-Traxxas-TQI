@@ -556,8 +556,9 @@ bool ModelStore::gateOpen(uint8_t gate, const TqiInput &in) const {
         case GATE_ALWAYS: return true;
         case GATE_SW_ON:  return in.rocker;
         case GATE_SW_OFF: return !in.rocker;
-        case GATE_MENU:   return in.menu;
-        case GATE_SET:    return in.set;
+        case GATE_MENU:   /* reserved for OLED UI */
+        case GATE_SET:    /* reserved for OLED UI */
+            return false;
         default:          return true;
     }
 }
@@ -573,8 +574,9 @@ void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out) {
     out.src_norm[SRC_TR]   = fresh ? mapLinear(in.steering_trim, _cfg.cal[2]) : 0;
     out.src_norm[SRC_FN]   = fresh ? mapLinear(in.function_knob, _cfg.cal[3]) : 0;
     out.src_norm[SRC_SW]   = (fresh && in.rocker) ? 1000 : -1000;
-    out.src_norm[SRC_MENU] = (fresh && in.menu)   ? 1000 : -1000;
-    out.src_norm[SRC_SET]  = (fresh && in.set)    ? 1000 : -1000;
+    // MENU and SET are reserved for the OLED UI (never drive model mixes)
+    out.src_norm[SRC_MENU] = 0;
+    out.src_norm[SRC_SET]  = 0;
     out.src_norm[SRC_MAX]  = 1000;
     // MPU-6050 hooks (zero until IMU driver is added)
     for (uint8_t i = SRC_MPU_X; i <= SRC_MPU_GZ; ++i) {

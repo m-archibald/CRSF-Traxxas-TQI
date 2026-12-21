@@ -455,10 +455,14 @@ void loop() {
     oled.configure(store.cfg().oled_height, store.cfg().oled_flip != 0);
     OledState os;
     populateOledState(os);
-    int8_t oled_sel = oled.update(os);
+    bool oled_bind_toggle = false;
+    int8_t oled_sel = oled.update(os, &oled_bind_toggle);
     if (oled_sel >= 0 && oled_sel < MAX_MODELS && store.setActiveModel(static_cast<uint8_t>(oled_sel))) {
         store.saveRadio();
         store.syncToStm8(tqi);
+    }
+    if (oled_bind_toggle) {
+        tqi.setBind(!tqi.status().binding());
     }
     web.update(mixer_out);
 

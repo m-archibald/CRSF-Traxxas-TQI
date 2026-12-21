@@ -20,7 +20,8 @@ public:
 
     // Runs UI state machine + pushes framebuffer if refresh interval elapsed.
     // Returns loaded model index (0..7) if user long-pressed SET in Models menu, else -1.
-    int8_t update(const OledState &st);
+    // Sets *bind_toggle=true if user long-pressed SET on Traxxas RF telemetry screen.
+    int8_t update(const OledState &st, bool *bind_toggle = nullptr);
 
 private:
     bool probeAddr(uint8_t addr);

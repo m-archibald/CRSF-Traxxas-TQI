@@ -195,7 +195,7 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
           <span id="bindBadge" class="pill">IDLE</span>
         </div>
         <div class="notice">
-          ACK-paced sync sends <b>Calibration → Clear Mixes → Mixes → Mode</b> strictly in order before enabling RF. Hold <b>SET</b> for 1 s in Traxxas mode (or tap <b>Bind RX</b>) to bind; <b>SET</b> is dedicated exclusively to binding. <b>TQi mode</b> is experimental (needs bench verification on a real #6518/#6533).
+          ACK-paced sync sends <b>Calibration → Clear Mixes → Mixes → Mode</b> strictly in order before enabling RF. Tap <b>Bind RX</b> below (or hold <b>SET</b> on the OLED's <b>TRAXXAS RF</b> screen) to bind; <b>MENU</b> and <b>SET</b> are reserved for OLED navigation. <b>TQi mode</b> is experimental (needs bench verification on a real #6518/#6533).
         </div>
       </div>
       <div id="elrsSettings" style="display:none;margin-top:10px;border-top:1px solid var(--line);padding-top:12px">
@@ -397,7 +397,7 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
       <div><label>Channel</label><select id="mxCh"></select></div>
       <div><label>Source</label><select id="mxSrc"></select></div>
       <div><label>Mode</label><select id="mxOp"><option value="0">+ ADD</option><option value="1">× MULT</option><option value="2">= REPL</option></select></div>
-      <div><label>Switch Gate</label><select id="mxGate"><option value="0">ALWAYS</option><option value="1">SW ON</option><option value="2">SW OFF</option><option value="3">MENU</option><option value="4">SET</option></select></div>
+      <div><label>Switch Gate</label><select id="mxGate"><option value="0">ALWAYS</option><option value="1">SW ON</option><option value="2">SW OFF</option></select></div>
     </div>
     <div style="margin-top:12px">
       <label>Weight: <b id="mxWtLbl">100%</b> (negative = reverse)</label>
@@ -429,7 +429,7 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
 
 <script>
 const SRCS = [
-  'NONE','ST','TH','TR','FN','SW','MENU','SET','MAX',
+  'NONE','ST','TH','TR','FN','SW','MENU (UI reserved)','SET (UI reserved)','MAX',
   'MPU_X (hook)','MPU_Y (hook)','MPU_Z (hook)','MPU_GX (hook)','MPU_GY (hook)','MPU_GZ (hook)'
 ];
 const SRC_SHORT = ['NONE','ST','TH','TR','FN','SW','MENU','SET','MAX','MPUX','MPUY','MPUZ','GYRX','GYRY','GYRZ'];
@@ -437,7 +437,7 @@ const OPS   = ['+','×','='];
 const GATES = ['ALWAYS','SW=ON','SW=OFF','MENU','SET'];
 const MODS  = [
   { id:0, title:'None (Disabled / Scanner Only)', desc:'CYRF6936 held in reset. 8 ch bench preview, full ~8.3 kHz telemetry.' },
-  { id:1, title:'Traxxas CYRF6936 (Internal)',    desc:'TQ1 = 4 ch, TQ2/TQi = 6 ch. ACK-paced sync of Cal + Mixes. SET is bind-only.' },
+  { id:1, title:'Traxxas CYRF6936 (Internal)',    desc:'TQ1 = 4 ch, TQ2/TQi = 6 ch. ACK-paced sync of Cal + Mixes. Bind via WebUI or OLED.' },
   { id:2, title:'ExpressLRS / mLRS (External CRSF)', desc:'16 ch @ 115200 / 400k / 921.6k baud, up to 1000 Hz + EdgeTX phase lock (0x3A/0x10).' }
 ];
 function maxChFor(m){
@@ -681,7 +681,10 @@ function initModalSelects(){
   const mc = document.getElementById('mxCh');
   const ms = document.getElementById('mxSrc');
   for(let i=0;i<16;i++) mc.append(el('option',{value:i},`CH${i+1}`));
-  SRCS.forEach((s,i)=>ms.append(el('option',{value:i},s)));
+  SRCS.forEach((s,i)=>{
+    if(i===6 || i===7) return; // MENU & SET are reserved for OLED UI navigation
+    ms.append(el('option',{value:i},s));
+  });
 }
 function openMixModal(idx, defCh=0){
   editIdx = idx;
@@ -960,8 +963,8 @@ function renderLive(){
   const bp = document.getElementById('btnPills');
   bp.replaceChildren(
     el('span',{class:'pill'+(STATE.btns[0]?' ok':'')}, `ROCKER: ${STATE.btns[0]?'ON':'OFF'}`),
-    el('span',{class:'pill'+(STATE.btns[1]?' acc':'')}, `MENU: ${STATE.btns[1]?'DOWN':'UP'}`),
-    el('span',{class:'pill'+(STATE.btns[2]?' acc':'')}, `SET: ${STATE.btns[2]?'DOWN':'UP'}`),
+    el('span',{class:'pill'+(STATE.btns[1]?' acc':'')}, `MENU (UI): ${STATE.btns[1]?'DOWN':'UP'}`),
+    el('span',{class:'pill'+(STATE.btns[2]?' acc':'')}, `SET (UI): ${STATE.btns[2]?'DOWN':'UP'}`),
     el('span',{class:'pill'+(STATE.hb?' ok':' bad')}, `STM8 HB: ${STATE.hb?'OK':'WAIT'}`)
   );
 

@@ -85,7 +85,8 @@ public:
     void reset();
     // Process button edges (MENU/SET short & long) and render framebuffer.
     // Returns model index (0..7) in *selected_model if user loaded a model, else -1.
-    void update(const OledState &st, int8_t *selected_model = nullptr);
+    // Sets *bind_toggle=true if user long-pressed SET on the Traxxas RF telemetry screen.
+    void update(const OledState &st, int8_t *selected_model = nullptr, bool *bind_toggle = nullptr);
 
     void setScreen(uint8_t scr);
     uint8_t screen() const { return _screen; }
@@ -100,7 +101,7 @@ private:
         uint32_t down_ms   = 0;
     };
 
-    void handleButtons(const OledState &st, int8_t *selected_model);
+    void handleButtons(const OledState &st, int8_t *selected_model, bool *bind_toggle);
     void pollBtn(BtnTracker &b, uint8_t raw, uint32_t now, bool &short_ev, bool &long_ev);
 
     // Primitives (page-major SSD1306 format)

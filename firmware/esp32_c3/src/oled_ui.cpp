@@ -182,7 +182,7 @@ void OledUi::pollBtn(BtnTracker &b, uint8_t raw, uint32_t now, bool &short_ev, b
     }
 }
 
-void OledUi::handleButtons(const OledState &st, int8_t *selected_model) {
+void OledUi::handleButtons(const OledState &st, int8_t *selected_model, bool *bind_toggle) {
     bool m_short = false, m_long = false;
     bool s_short = false, s_long = false;
     pollBtn(_menu_btn, st.btn_menu, st.now_ms, m_short, m_long);
@@ -218,14 +218,19 @@ void OledUi::handleButtons(const OledState &st, int8_t *selected_model) {
             if (selected_model) *selected_model = static_cast<int8_t>(_cursor);
             _screen = OLED_SCR_HOME;
         }
+    } else if (_screen == OLED_SCR_TELEM && st.models[st.active_model & 7].module_type == 1) {
+        if (s_long && bind_toggle) {
+            *bind_toggle = true;
+        }
     }
 }
 
-void OledUi::update(const OledState &st, int8_t *selected_model) {
+void OledUi::update(const OledState &st, int8_t *selected_model, bool *bind_toggle) {
     if (selected_model) *selected_model = -1;
+    if (bind_toggle) *bind_toggle = false;
     _h = (st.height >= 64) ? 64 : 32;
 
-    handleButtons(st, selected_model);
+    handleButtons(st, selected_model, bind_toggle);
     clear();
 
     if (_alert_showing) {
@@ -590,13 +595,17 @@ void OledUi::renderTelem(const OledState &st) {
     if (m.module_type == 1) {
         renderHeader(st, "TRAXXAS RF");
         drawBigText(2, 12, modShort(m), true);
-        drawTextRight(126, 12, st.cyrf_binding ? "BINDING!" : (st.cyrf_ok ? "CYRF OK" : "NO CYRF"), true);
-        char l3[18];
-        snprintf(l3, sizeof(l3), "RX#%u %uHz", static_cast<unsigned>(st.active_model & 7), st.telem_hz);
-        drawTextRight(126, 22, l3, true);
+        if (st.cyrf_binding) {
+            fillRect(66, 11, 61, 9, true);
+            drawText(68, 12, "BINDING!", false);
+            drawTextRight(126, 22, "SET:STOP", true);
+        } else {
+            drawTextRight(126, 12, st.cyrf_ok ? "CYRF OK" : "NO CYRF", true);
+            drawTextRight(126, 22, "SET*:BIND", true);
+        }
         if (_h == 64) {
             hline(0, 34, WIDTH, true);
-            drawText(2, 38, "SET 1s = BIND RX", true);
+            drawText(2, 38, "HOLD SET: BIND/STOP", true);
             drawText(2, 48, st.stm_hb ? "STM8 HB: OK" : "STM8 HB: LOST!", true);
         }
         return;
@@ -703,13 +712,15 @@ void sim_reset() {
 void sim_set_screen(uint8_t scr) {
     g_sim_ui.setScreen(scr);
 }
-int sim_update(const OledState *st, uint8_t *out_fb, int *out_screen, int *out_cursor, int *out_alert) {
+int sim_update(const OledState *st, uint8_t *out_fb, int *out_screen, int *out_cursor, int *out_alert, int *out_bind_toggle) {
     int8_t sel = -1;
-    g_sim_ui.update(*st, &sel);
+    bool bind_tog = false;
+    g_sim_ui.update(*st, &sel, &bind_tog);
     if (out_fb) memcpy(out_fb, g_sim_ui.framebuffer(), OledUi::FB_SIZE);
     if (out_screen) *out_screen = g_sim_ui.screen();
     if (out_cursor) *out_cursor = g_sim_ui.cursor();
     if (out_alert)  *out_alert  = g_sim_ui.alertShowing() ? 1 : 0;
+    if (out_bind_toggle) *out_bind_toggle = bind_tog ? 1 : 0;
     return static_cast<int>(sel);
 }
 }

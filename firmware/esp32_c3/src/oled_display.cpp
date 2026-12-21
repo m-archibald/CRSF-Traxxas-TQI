@@ -87,7 +87,8 @@ void OledDisplay::flush() {
     }
 }
 
-int8_t OledDisplay::update(const OledState &st) {
+int8_t OledDisplay::update(const OledState &st, bool *bind_toggle) {
+    if (bind_toggle) *bind_toggle = false;
     const uint32_t now = st.now_ms;
     if (now - _last_ms < REFRESH_MS) {
         return -1;
@@ -95,7 +96,7 @@ int8_t OledDisplay::update(const OledState &st) {
     _last_ms = now;
 
     int8_t sel = -1;
-    _ui.update(st, &sel);
+    _ui.update(st, &sel, bind_toggle);
     if (_present) {
         flush();
     }

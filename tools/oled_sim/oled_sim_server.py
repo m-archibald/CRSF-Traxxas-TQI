@@ -106,6 +106,7 @@ LIB.sim_update.argtypes = [
     ctypes.POINTER(ctypes.c_int),
     ctypes.POINTER(ctypes.c_int),
     ctypes.POINTER(ctypes.c_int),
+    ctypes.POINTER(ctypes.c_int),
 ]
 LIB.sim_update.restype = ctypes.c_int
 LIB.sim_reset()
@@ -186,13 +187,15 @@ def render_frame(req: dict) -> dict:
     out_scr = ctypes.c_int(0)
     out_cur = ctypes.c_int(0)
     out_alert = ctypes.c_int(0)
-    sel = LIB.sim_update(ctypes.byref(st), fb, ctypes.byref(out_scr), ctypes.byref(out_cur), ctypes.byref(out_alert))
+    out_bind_tog = ctypes.c_int(0)
+    sel = LIB.sim_update(ctypes.byref(st), fb, ctypes.byref(out_scr), ctypes.byref(out_cur), ctypes.byref(out_alert), ctypes.byref(out_bind_tog))
 
     return {
         "fb": list(fb),
         "screen": out_scr.value,
         "cursor": out_cur.value,
         "alert": out_alert.value,
+        "bind_toggle": out_bind_tog.value,
         "selected_model": sel,
         "bat_pct": st.bat_pct,
     }

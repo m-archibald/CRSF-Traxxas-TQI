@@ -62,9 +62,10 @@ label.chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:va
           <option value="64">128×64 (full)</option>
         </select>
         <select id="tint">
-          <option value="yb" selected>Yellow/Blue SSD1306</option>
+          <option value="blue" selected>Blue SSD1306</option>
           <option value="white">White</option>
           <option value="cyan">Cyan</option>
+          <option value="yb">Yellow/Blue SSD1306</option>
         </select>
         <select id="zoom">
           <option value="4">4×</option>
@@ -205,6 +206,8 @@ function drawFb(fb, h){
           // Physical dual-color SSD1306: top 16px yellow, rest blue (inverted if upside-down)
           const isYellow = flipPhys ? (py >= h - 16) : (py < 16);
           ctx.fillStyle = isYellow ? '#facc15' : '#38bdf8';
+        } else if(tint === 'blue'){
+          ctx.fillStyle = '#38bdf8';
         } else if(tint === 'cyan'){
           ctx.fillStyle = '#22d3ee';
         } else {
@@ -260,6 +263,10 @@ async function tick(){
     const r = await fetch('/api/frame',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(req)});
     const d = await r.json();
     if(d.selected_model >= 0) activeModel = d.selected_model;
+    if(d.bind_toggle){
+      const cb = document.getElementById('cyrfBind');
+      cb.checked = !cb.checked;
+    }
     drawFb(d.fb, h);
     document.getElementById('metaPill').textContent = `128×${h} • ${d.alert?'LOW BAT ALERT':SCR_NAMES[d.screen]||'?'} • M${activeModel+1}`;
     for(let i=0;i<4;i++) document.getElementById('sc'+i).className = (!d.alert && d.screen===i) ? 'act' : '';

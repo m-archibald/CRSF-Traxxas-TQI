@@ -21,7 +21,6 @@
 #define FW_VERSION_MINOR   5
 
 #define DEBOUNCE_MS        20     /* button / switch debounce (ms) */
-#define SET_BIND_HOLD_MS   1000   /* hold SET 1 s in Traxxas mode to start bind */
 #define STATUS_PERIOD_MS   100    /* 10 Hz MSG_STATUS */
 #define HB_TIMEOUT_MS      2500   /* 2.5 s watchdog for 1 Hz ESP32 HB */
 #define PWM_STEPS          50     /* 50 steps -> ~166 Hz PWM, 2% resolution */
@@ -178,9 +177,6 @@ static cal_cfg_t g_cal = {
 #define THR_MODE_70_30     2
 
 static uint8_t  g_thr_mode = THR_MODE_UNKNOWN;
-static uint16_t g_set_hold_ms = 0;
-static uint8_t  g_set_bind_fired = 0;
-static uint8_t  g_set_prev_state = 0;
 
 static uint8_t  g_tx_buf[TELEM_FRAME_LEN];
 static uint16_t g_adc_cur[4];
@@ -829,33 +825,8 @@ static void tick_1ms(void) {
     debounce_update(&g_db_menu,   (PA_IDR & 0x40) ? 0 : 1);
     debounce_update(&g_db_set,    (PB_IDR & 0x80) ? 0 : 1);
 
-    /* In Traxxas CYRF6936 mode, SET (PB7) is dedicated exclusively to binding:
-     *   - press while already binding -> cancels bind immediately
-     *   - hold >= 1000 ms while idle  -> starts bind */
-    if (g_link_ok && g_rf_mode != RF_MODE_SCAN_ONLY) {
-        if (g_db_set.state && !g_set_prev_state && traxxas_rf_is_binding()) {
-            traxxas_rf_set_bind(0);
-            g_set_bind_fired = 1;
-            g_set_hold_ms = 0;
-            g_status_dirty = 1;
-        } else if (g_db_set.state) {
-            if (!g_set_bind_fired && g_set_hold_ms < SET_BIND_HOLD_MS) {
-                g_set_hold_ms++;
-                if (g_set_hold_ms >= SET_BIND_HOLD_MS) {
-                    traxxas_rf_set_bind(1);
-                    g_set_bind_fired = 1;
-                    g_status_dirty = 1;
-                }
-            }
-        } else {
-            g_set_hold_ms = 0;
-            g_set_bind_fired = 0;
-        }
-    } else {
-        g_set_hold_ms = 0;
-        g_set_bind_fired = 0;
-    }
-    g_set_prev_state = g_db_set.state;
+    /* MENU and SET are reserved for the ESP32-C3 OLED UI.
+     * Traxxas binding is triggered explicitly via CMD_BIND (0x19) from OLED/WebUI. */
 
     led_tick_1ms(&g_led[0]);
     led_tick_1ms(&g_led[1]);
@@ -952,8 +923,9 @@ static uint8_t gate_open_i(uint8_t gate) {
     switch (gate) {
         case 1: return g_db_rocker.state;
         case 2: return (uint8_t)!g_db_rocker.state;
-        case 3: return g_db_menu.state;
-        case 4: return (g_rf_mode == RF_MODE_SCAN_ONLY) ? g_db_set.state : 0;
+        case 3: /* MENU reserved for OLED UI */
+        case 4: /* SET reserved for OLED UI */
+            return 0;
         default: return 1;
     }
 }
@@ -973,9 +945,9 @@ static void eval_stm8_mixes(int16_t out_ch[6]) {
     src[3] = map_pot_norm(tr, g_cal.tr_min, g_cal.tr_mid, g_cal.tr_max, g_cal.tr_db);
     src[4] = map_pot_norm(fn, g_cal.fn_min, g_cal.fn_mid, g_cal.fn_max, g_cal.fn_db);
     src[5] = g_db_rocker.state ? 1000 : -1000;
-    src[6] = g_db_menu.state   ? 1000 : -1000;
-    /* In Traxxas mode, SET is dedicated exclusively to binding */
-    src[7] = (g_rf_mode == RF_MODE_SCAN_ONLY && g_db_set.state) ? 1000 : -1000;
+    /* MENU and SET are reserved for the OLED UI (never drive model mixes) */
+    src[6] = 0;
+    src[7] = 0;
     src[8] = 1000;
     for (i = 0; i < 6; i++) {
         src[9 + i] = g_ext_mpu[i];
