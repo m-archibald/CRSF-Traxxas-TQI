@@ -70,12 +70,23 @@ private:
     bool writeFlashBlock128(uint32_t addr, const uint8_t block[BLOCK_SIZE]);
 
     // Low-level UM0470 RZ bit primitives (called inside short critical sections)
-    void IRAM_ATTR txBit(uint8_t bit);
+    // Last bit before target ACK/data: do not sleep the full 2.5 us tail after releasing,
+    // otherwise we can miss the target's immediate 0.25 us ACK pulse!
+    void IRAM_ATTR txBit(uint8_t bit, bool wait_tail = true);
     bool IRAM_ATTR rxBit(uint8_t &bit, uint32_t timeout_cyc);
     bool IRAM_ATTR txHeader(uint8_t cmd3);
     bool IRAM_ATTR txDataByte(uint8_t b);
     bool IRAM_ATTR rxDataByte(uint8_t &b);
 
+    uint32_t _last_low_cyc = 0;
+    uint32_t _dbg_lows[12] = {0};
+    int      _dbg_low_n = 0;
+    uint32_t _dbg_sync_ns = 0;
+    uint8_t  _last_err_bit = 0;
+    uint8_t  _last_err_stage = 0;
+    uint8_t  _last_byte_raw = 0;
+    uint8_t  _last_start_bit = 0;
+    uint8_t  _last_par_bit = 0;
     uint32_t _short_cyc  = 80;    // 2 / f_SWIM (~0.25 us @ 8 MHz, 160 MHz CPU = 40 cyc; tuned from sync)
     uint32_t _long_cyc   = 800;   // 20 / f_SWIM (~2.50 us)
     uint32_t _thresh_cyc = 400;   // 10 / f_SWIM (~1.25 us threshold)

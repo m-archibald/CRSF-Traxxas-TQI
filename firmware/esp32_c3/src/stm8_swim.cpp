@@ -99,25 +99,29 @@ void Stm8Swim::hardwareReset(uint32_t hold_ms) {
     pinMode(PIN_NRST, INPUT);
 }
 
-void IRAM_ATTR Stm8Swim::txBit(uint8_t bit) {
+void IRAM_ATTR Stm8Swim::txBit(uint8_t bit, bool wait_tail) {
+    // Trim ~16 cyc (~100 ns) of GPIO register write overhead in txBit
+    const uint32_t tx_short = (_short_cyc > 16) ? (_short_cyc - 16) : 8;
+    const uint32_t tx_long  = (_long_cyc  > 16) ? (_long_cyc  - 16) : 100;
     if (bit) {
         swimDriveLow();
-        delayCycles(_short_cyc);
+        delayCycles(tx_short);
         swimRelease();
-        delayCycles(_long_cyc);
+        if (wait_tail) delayCycles(tx_long);
     } else {
         swimDriveLow();
-        delayCycles(_long_cyc);
+        delayCycles(tx_long);
         swimRelease();
-        delayCycles(_short_cyc);
+        if (wait_tail) delayCycles(tx_short);
     }
 }
 
 bool IRAM_ATTR Stm8Swim::rxBit(uint8_t &bit, uint32_t timeout_cyc) {
-    uint32_t t0 = esp_cpu_get_ccount();
     // Wait for falling edge (target pulls SWIM LOW)
+    uint32_t t0 = esp_cpu_get_ccount();
     while (swimRead()) {
         if (static_cast<uint32_t>(esp_cpu_get_ccount() - t0) > timeout_cyc) {
+            _last_err_stage = 1; // no falling edge
             return false;
         }
     }
@@ -125,10 +129,12 @@ bool IRAM_ATTR Stm8Swim::rxBit(uint8_t &bit, uint32_t timeout_cyc) {
     // Wait for rising edge (target releases SWIM HIGH)
     while (!swimRead()) {
         if (static_cast<uint32_t>(esp_cpu_get_ccount() - fall) > timeout_cyc) {
+            _last_err_stage = 2; // stuck low
             return false;
         }
     }
     uint32_t low_cyc = static_cast<uint32_t>(esp_cpu_get_ccount() - fall);
+    _last_low_cyc = low_cyc;
     bit = (low_cyc < _thresh_cyc) ? 1 : 0;
     return true;
 }
@@ -160,18 +166,78 @@ bool IRAM_ATTR Stm8Swim::txDataByte(uint8_t b) {
 }
 
 bool IRAM_ATTR Stm8Swim::rxDataByte(uint8_t &b) {
-    uint8_t start = 0, bit = 0, par = 0;
-    // Target -> host: start(1) + b7..b0 + even_parity, then host sends ACK(1)/NACK(0)
-    if (!rxBit(start, _wait_cyc)) return false;
-    uint8_t val = 0;
-    for (int i = 7; i >= 0; --i) {
-        if (!rxBit(bit, _wait_cyc)) return false;
-        val = static_cast<uint8_t>((val << 1) | bit);
-    }
-    if (!rxBit(par, _wait_cyc)) return false;
+    // Target -> host: start(1) + b7..b0 + even_parity, then host sends ACK(1)/NACK(0).
+    // Handles both clean RZ pulses and STM8S 0->1 transitions where the inter-bit HIGH
+    // stretches directly into a full 20*t_SWIM HIGH (no 2*t_SWIM LOW notch seen) as well
+    // as fused consecutive 0-bits on weak pull-ups.
+    const uint32_t bit_cyc = (_short_cyc + _long_cyc); // 22 * t_SWIM (440 cyc @ 8 MHz)
+    uint8_t bits[10]; // [0]=start, [1..8]=b7..b0, [9]=even parity
+    int idx = 0;
+    _dbg_low_n = 0;
 
+    while (idx < 10) {
+        const uint32_t t0 = esp_cpu_get_ccount();
+        while (swimRead()) {
+            const uint32_t hi_elapsed = static_cast<uint32_t>(esp_cpu_get_ccount() - t0);
+            if (idx == 9 && hi_elapsed > (bit_cyc + _short_cyc)) {
+                // Final parity bit = 1 stayed HIGH cleanly without a notch
+                bits[idx++] = 1;
+                break;
+            }
+            if (hi_elapsed > _wait_cyc) {
+                _last_err_stage = 1;
+                _last_err_bit = static_cast<uint8_t>(idx);
+                return false;
+            }
+        }
+        if (idx >= 10) break;
+
+        const uint32_t fall = esp_cpu_get_ccount();
+        const uint32_t hi_cyc = static_cast<uint32_t>(fall - t0);
+        while (!swimRead()) {
+            if (static_cast<uint32_t>(esp_cpu_get_ccount() - fall) > _wait_cyc) {
+                _last_err_stage = 2;
+                _last_err_bit = static_cast<uint8_t>(idx);
+                return false;
+            }
+        }
+        const uint32_t low_cyc = static_cast<uint32_t>(esp_cpu_get_ccount() - fall);
+        if (_dbg_low_n < 12) {
+            _dbg_lows[_dbg_low_n++] = (hi_cyc << 16) | (low_cyc & 0xFFFF);
+        }
+        _last_low_cyc = low_cyc;
+
+        // If previous bit was 0 and the HIGH gap was a full 1-bit (~20*t_SWIM), emit the 1-bit(s)
+        if (idx > 0 && bits[idx - 1] == 0 && hi_cyc >= _thresh_cyc) {
+            int ones = static_cast<int>((hi_cyc + (bit_cyc / 2)) / bit_cyc);
+            if (ones < 1) ones = 1;
+            if (idx + ones > 10) ones = 10 - idx;
+            for (int j = 0; j < ones; ++j) bits[idx++] = 1;
+            if (idx >= 10) break;
+        }
+
+        if (low_cyc < _thresh_cyc) {
+            bits[idx++] = 1;
+        } else {
+            int k = static_cast<int>((low_cyc + _short_cyc + (bit_cyc / 2)) / bit_cyc);
+            if (k < 1) k = 1;
+            if (idx + k > 10) k = 10 - idx;
+            for (int j = 0; j < k; ++j) bits[idx++] = 0;
+        }
+    }
+
+    const uint8_t start = bits[0];
+    uint8_t val = 0;
+    for (int i = 0; i < 8; ++i) {
+        val = static_cast<uint8_t>((val << 1) | bits[1 + i]);
+    }
+    const uint8_t par = bits[9];
+
+    _last_start_bit = start;
+    _last_byte_raw  = val;
+    _last_par_bit   = par;
     const bool ok = (start == 1) && (par == evenParity8(val));
-    // Short pause before host ACK so line settles cleanly
+    if (!ok) _last_err_stage = 3;
     delayCycles(_short_cyc * 2);
     txBit(ok ? 1 : 0);
     if (ok) b = val;
@@ -210,39 +276,54 @@ bool Stm8Swim::enterSwim(uint32_t &sync_cyc_out) {
     }
     swimRelease();
 
-    //  4) Wait for target 16 / f_SWIM LOW sync pulse (~2 us @ 8 MHz HSI/2)
+    // Wait for line to finish rising HIGH, then catch target 16/f_SWIM LOW sync pulse.
+    // With weak internal pull-ups, the ~1.4 us RC rise can occasionally merge with the
+    // STM8's immediate ~16 us sync pulse into a single 16..20 us LOW window.
     uint32_t t0 = esp_cpu_get_ccount();
     const uint32_t timeout = 250 * cyc_per_us;
-    while (swimRead()) {
+    while (!swimRead()) {
         if (static_cast<uint32_t>(esp_cpu_get_ccount() - t0) > timeout) {
             portEXIT_CRITICAL(&_mux);
             return false;
         }
     }
-    uint32_t fall = esp_cpu_get_ccount();
-    while (!swimRead()) {
-        if (static_cast<uint32_t>(esp_cpu_get_ccount() - fall) > timeout) {
-            portEXIT_CRITICAL(&_mux);
-            return false;
+    uint32_t rise_cyc = static_cast<uint32_t>(esp_cpu_get_ccount() - t0);
+    uint32_t sync_cyc = 0;
+    if (rise_cyc >= 10 * cyc_per_us && rise_cyc <= 32 * cyc_per_us) {
+        sync_cyc = rise_cyc; // RC rise merged cleanly with the 16 us sync pulse
+    } else {
+        t0 = esp_cpu_get_ccount();
+        while (swimRead()) {
+            if (static_cast<uint32_t>(esp_cpu_get_ccount() - t0) > timeout) {
+                portEXIT_CRITICAL(&_mux);
+                return false;
+            }
         }
+        uint32_t fall = esp_cpu_get_ccount();
+        while (!swimRead()) {
+            if (static_cast<uint32_t>(esp_cpu_get_ccount() - fall) > timeout) {
+                portEXIT_CRITICAL(&_mux);
+                return false;
+            }
+        }
+        sync_cyc = static_cast<uint32_t>(esp_cpu_get_ccount() - fall);
     }
-    uint32_t sync_cyc = static_cast<uint32_t>(esp_cpu_get_ccount() - fall);
     portEXIT_CRITICAL(&_mux);
 
-    // Validate reasonable sync width (0.5 us .. 20 us covers 1..32 MHz HSI/2)
-    const uint32_t min_sync = cyc_per_us / 2;
-    const uint32_t max_sync = 20 * cyc_per_us;
+    // Validate reasonable sync width (128 / f_SWIM: ~16 us @ 8 MHz HSI/2; allow 8..32 us)
+    const uint32_t min_sync = 8 * cyc_per_us;
+    const uint32_t max_sync = 32 * cyc_per_us;
     if (sync_cyc < min_sync || sync_cyc > max_sync) {
         return false;
     }
 
-    // Tune low-speed SWIM bit timings straight from measured 16/f_SWIM pulse
-    uint32_t t_cyc = sync_cyc / 16;
-    if (t_cyc < 2) t_cyc = 2;
-    _short_cyc  = t_cyc * 2;   // 2 / f_SWIM (~0.25 us)
-    _long_cyc   = t_cyc * 20;  // 20 / f_SWIM (~2.50 us)
-    _thresh_cyc = t_cyc * 10;  // 10 / f_SWIM (~1.25 us)
-    _wait_cyc   = t_cyc * 240; // ~30 us
+    // UM0470: use exact 8 MHz HSI/2 base (~20 cyc/t_SWIM @ 160 MHz)
+    uint32_t t_cyc = 20;
+    _short_cyc  = t_cyc * 2;    // 2 / f_SWIM (0.25 us)
+    _long_cyc   = t_cyc * 20;   // 20 / f_SWIM (2.50 us)
+    _thresh_cyc = t_cyc * 10;   // 10 / f_SWIM (1.25 us)
+    _wait_cyc   = t_cyc * 320;  // ~40 us
+    _dbg_sync_ns = (cyc_per_us ? (sync_cyc * 1000UL) / cyc_per_us : 0);
     sync_cyc_out = sync_cyc;
 
     delayMicroseconds(500);
@@ -265,7 +346,7 @@ bool Stm8Swim::readMem(uint32_t addr, uint8_t *buf, size_t len) {
         const uint32_t a = addr + off;
         bool chunk_ok = false;
 
-        for (int attempt = 0; attempt < 5 && !chunk_ok; ++attempt) {
+        for (int attempt = 0; attempt < 12 && !chunk_ok; ++attempt) {
             portENTER_CRITICAL(&_mux);
             bool ok = txHeader(SWIM_CMD_ROTF) &&
                       txDataByte(n) &&
@@ -294,7 +375,7 @@ bool Stm8Swim::writeMem(uint32_t addr, const uint8_t *buf, size_t len) {
         const uint32_t a = addr + off;
         bool chunk_ok = false;
 
-        for (int attempt = 0; attempt < 5 && !chunk_ok; ++attempt) {
+        for (int attempt = 0; attempt < 12 && !chunk_ok; ++attempt) {
             portENTER_CRITICAL(&_mux);
             bool ok = txHeader(SWIM_CMD_WOTF) &&
                       txDataByte(n) &&
@@ -325,14 +406,18 @@ bool Stm8Swim::readByte(uint32_t addr, uint8_t &val) {
 }
 
 bool Stm8Swim::connectAndStall(uint32_t &sync_cyc_out) {
-    if (!enterSwim(sync_cyc_out)) {
-        return false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (!enterSwim(sync_cyc_out)) {
+            delay(5);
+            continue;
+        }
+        // Enable SWIM debug module (SAFE_MASK | SWIM_DM = 0xA0) and stall CPU (DM_CSR2.STALL = 0x08)
+        if (!writeByte(REG_SWIM_CSR, 0xA0)) continue;
+        delayMicroseconds(200);
+        if (!writeByte(REG_DM_CSR2, 0x08)) continue;
+        return true;
     }
-    // Enable SWIM debug module (SAFE_MASK | SWIM_DM = 0xA0) and stall CPU (DM_CSR2.STALL = 0x08)
-    if (!writeByte(REG_SWIM_CSR, 0xA0)) return false;
-    delayMicroseconds(200);
-    if (!writeByte(REG_DM_CSR2, 0x08)) return false;
-    return true;
+    return false;
 }
 
 SwimProbeInfo Stm8Swim::probe() {
@@ -346,17 +431,36 @@ SwimProbeInfo Stm8Swim::probe() {
     const uint32_t cpu_mhz = getCpuFrequencyMhz();
     info.sync_ns = (cpu_mhz ? (sync_cyc * 1000UL) / cpu_mhz : 0);
 
-    bool ok = readByte(REG_SWIM_CSR, info.swim_csr) &&
-              readByte(REG_DM_CSR2, info.dm_csr2) &&
-              readByte(REG_OPT_ROP, info.rop) &&
-              readByte(REG_OPT_BL, info.optbl) &&
-              readByte(REG_OPT_NBL, info.noptbl) &&
-              readMem(REG_UID, info.uid, 12);
+    int fail_step = 0;
+    bool ok = true;
+    for (int i = 0; i < 6; ++i) {
+        // small settle margin between SWIM transactions with weak internal pull-up
+        delayMicroseconds(150);
+    }
+    if (ok && !readByte(REG_SWIM_CSR, info.swim_csr)) { ok = false; fail_step = 1; }
+    if (ok && !readByte(REG_DM_CSR2, info.dm_csr2))   { ok = false; fail_step = 2; }
+    if (ok && !readByte(REG_OPT_ROP, info.rop))       { ok = false; fail_step = 3; }
+    if (ok && !readByte(REG_OPT_BL, info.optbl))      { ok = false; fail_step = 4; }
+    if (ok && !readByte(REG_OPT_NBL, info.noptbl))    { ok = false; fail_step = 5; }
+    for (uint8_t i = 0; ok && i < 12; ++i) {
+        if (!readByte(REG_UID + i, info.uid[i])) { ok = false; fail_step = 6 + i; }
+    }
 
     releasePins();
     hardwareReset(5);
 
     if (!ok) {
+        Serial.printf("[SWIM dbg] sync=%luns CSR=0x%02X DM=0x%02X ROP=0x%02X BL=0x%02X/0x%02X step=%d stage=%u bit=%u low=%lu lows:",
+                      static_cast<unsigned long>(_dbg_sync_ns),
+                      info.swim_csr, info.dm_csr2, info.rop, info.optbl, info.noptbl,
+                      fail_step, _last_err_stage, _last_err_bit,
+                      static_cast<unsigned long>(_last_low_cyc));
+        for (int i = 0; i < _dbg_low_n; ++i) {
+            Serial.printf(" H%lu/L%lu",
+                          static_cast<unsigned long>(_dbg_lows[i] >> 16),
+                          static_cast<unsigned long>(_dbg_lows[i] & 0xFFFF));
+        }
+        Serial.println();
         info.err = "SWIM ROTF read failed";
         return info;
     }

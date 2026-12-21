@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <LittleFS.h>
 #include "tqi_uart.h"
 #include "model_store.h"
 #include "crsf_tx.h"
@@ -39,7 +40,7 @@ static void printHelp() {
     Serial.println(F("  info                          - request FW/OPTBL/UID"));
     Serial.println(F("  stats                         - print UART & CRSF counters"));
     Serial.println(F("  cal                           - push calibrated endpoints to STM8"));
-    Serial.println(F("  swim probe|reset              - probe or reset STM8 via GPIO4/GPIO3 SWIM"));
+    Serial.println(F("  swim probe|reset|flash <bytes>- probe/reset/flash STM8 Intel HEX via SWIM"));
     Serial.println(F("  boot                          - kick STM8 to UART3 ROM bootloader"));
     Serial.println(F("  help                          - show this help"));
 }
@@ -124,6 +125,61 @@ static void handleConsoleLine(char *line) {
         if (sub && strcmp(sub, "reset") == 0) {
             swim.hardwareReset(10);
             Serial.println(F("SWIM: NRST pulsed (GPIO3), pins back to Hi-Z"));
+        } else if (sub && strcmp(sub, "flash") == 0) {
+            char *sz_arg = strtok(nullptr, " ");
+            long expected = sz_arg ? atol(sz_arg) : 0;
+            if (expected <= 0 || expected > 220000L) {
+                Serial.println(F("Usage: swim flash <hex_byte_len>"));
+                return;
+            }
+            const char *tmp = "/tmp_stm8.fw";
+            if (LittleFS.exists(tmp)) LittleFS.remove(tmp);
+            File f = LittleFS.open(tmp, "w");
+            if (!f) {
+                Serial.println(F("SWIM flash ERR: cannot open LittleFS tmp"));
+                return;
+            }
+            Serial.printf("READY %ld\n", expected);
+            long got = 0;
+            uint32_t last_rx = millis();
+            uint8_t buf[256];
+            while (got < expected && (millis() - last_rx < 5000)) {
+                int avail = Serial.available();
+                if (avail > 0) {
+                    int want = avail > static_cast<int>(sizeof(buf)) ? static_cast<int>(sizeof(buf)) : avail;
+                    if (got + want > expected) want = static_cast<int>(expected - got);
+                    int n = Serial.readBytes(buf, want);
+                    f.write(buf, n);
+                    got += n;
+                    last_rx = millis();
+                } else {
+                    delay(1);
+                }
+            }
+            f.flush();
+            f.close();
+            if (got != expected) {
+                LittleFS.remove(tmp);
+                Serial.printf("SWIM flash ERR: got %ld/%ld bytes\n", got, expected);
+                return;
+            }
+            const bool prev_hb = tqi.heartbeatEnabled();
+            tqi.setHeartbeatEnabled(false);
+            SwimFlashResult r = swim.flashFile(tmp, true);
+            LittleFS.remove(tmp);
+            tqi.setHeartbeatEnabled(prev_hb);
+            if (!r.ok) {
+                Serial.printf("SWIM flash FAIL: %s (bytes=%lu blocks=%lu)\n",
+                              r.err, static_cast<unsigned long>(r.bytes),
+                              static_cast<unsigned long>(r.blocks));
+            } else {
+                Serial.printf("SWIM FLASH OK: %lu B (%lu blocks) verify=%s in %lu ms\n",
+                              static_cast<unsigned long>(r.bytes),
+                              static_cast<unsigned long>(r.blocks),
+                              r.verified ? "PASS" : "FAIL",
+                              static_cast<unsigned long>(r.elapsed_ms));
+                store.syncToStm8(tqi);
+            }
         } else {
             const bool prev_hb = tqi.heartbeatEnabled();
             tqi.setHeartbeatEnabled(false);
