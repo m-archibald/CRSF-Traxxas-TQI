@@ -214,9 +214,9 @@ void Mpu6050::update(const MpuCal &cal) {
 
     // Fused tilt angles (in RADIO frame, deg):
     //   when level: _g_est = (0, 0, +1) (reaction to gravity points UP)
-    //   roll  (+ = right side down)
-    //   pitch (+ = nose UP -> gravity reaction leans backward, -X)
-    _r.roll_deg      = atan2f(_g_est[1], _g_est[2]) * RAD_TO_DEG_F;
+    //   roll  (+ = tilted RIGHT -> gravity reaction leans LEFT, -Y)
+    //   pitch (+ = nose UP      -> gravity reaction leans BACK, -X)
+    _r.roll_deg      = atan2f(-_g_est[1], _g_est[2]) * RAD_TO_DEG_F;
     _r.pitch_deg     = atan2f(-_g_est[0], sqrtf(_g_est[1] * _g_est[1] + _g_est[2] * _g_est[2])) * RAD_TO_DEG_F;
     _r.rel_roll_deg  = _r.roll_deg  - cal.neutral_roll_deg;
     _r.rel_pitch_deg = _r.pitch_deg - cal.neutral_pitch_deg;

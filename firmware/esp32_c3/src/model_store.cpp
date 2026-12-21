@@ -163,9 +163,9 @@ void ModelStore::resetAllDefaults() {
     _cfg.vbat_scale_pm = 1000; // 1.000x exact 20k/6.8k ratio
     _cfg.oled_height   = 32;   // half-height 128x32 default
     _cfg.oled_flip     = 1;    // mounted upside down (180 deg)
-    // Right-side-down rest vector gave a=[-0.291, -0.026, +1.148]g -> right = -Z_chip
+    // Live-verified: right-side-down gave +Z, upright gave -X -> (+fwd,+right,+up) = (+Y,-Z,-X)
     _cfg.mpu           = {};
-    _cfg.mpu.axis_fwd   = -2;
+    _cfg.mpu.axis_fwd   =  2;
     _cfg.mpu.axis_right = -3;
     _cfg.mpu.axis_up    = -1;
 
