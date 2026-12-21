@@ -4,14 +4,77 @@
 #include "model_store.h"
 #include "crsf_tx.h"
 #include "stm8_swim.h"
+#include "battery_adc.h"
+#include "oled_display.h"
 #include "web_ui.h"
 
 static TqiUart      tqi(Serial1);
 static ModelStore   store;
 static CrsfTx       crsf(Serial0);
 static Stm8Swim     swim;
+static BatteryAdc   bat;
+static OledDisplay  oled;
 static TqiWebUi     web(tqi, store, crsf, swim);
 static MixerOutputs mixer_out{};
+
+static void populateOledState(OledState &os) {
+    memset(&os, 0, sizeof(os));
+    const auto &cfg = store.cfg();
+    const auto &in  = tqi.input();
+    const auto &st  = tqi.stats();
+    const auto &ss  = tqi.status();
+    const auto &cs  = crsf.stats();
+    const auto &bs  = bat.status();
+
+    os.now_ms       = millis();
+    os.height       = cfg.oled_height;
+    os.active_model = store.activeIndex();
+    for (uint8_t i = 0; i < MAX_MODELS; ++i) {
+        os.models[i].used        = cfg.models[i].used;
+        os.models[i].module_type = cfg.models[i].module_type;
+        os.models[i].rf_subproto = cfg.models[i].rf_subproto;
+        strncpy(os.models[i].name, cfg.models[i].name, sizeof(os.models[i].name) - 1);
+    }
+
+    os.src_st     = mixer_out.src_norm[SRC_ST];
+    os.src_th     = mixer_out.src_norm[SRC_TH];
+    os.src_tr     = mixer_out.src_norm[SRC_TR];
+    os.src_fn     = mixer_out.src_norm[SRC_FN];
+    os.btn_rocker = in.rocker ? 1 : 0;
+    os.btn_menu   = in.menu ? 1 : 0;
+    os.btn_set    = in.set ? 1 : 0;
+    for (int i = 0; i < 8; ++i) os.ch_us[i] = mixer_out.ch_us[i];
+    os.max_ch   = mixer_out.max_ch;
+    os.thr_mode = mixer_out.thr_mode;
+    os.thr_safe = mixer_out.thr_safe ? 1 : 0;
+    os.fresh    = tqi.isFresh() ? 1 : 0;
+    os.stm_hb   = in.stm_link_ok ? 1 : 0;
+    os.telem_hz = static_cast<uint16_t>(st.telem_hz + 0.5f);
+
+    os.bat_mv   = bs.mv;
+    os.bat_pct  = bs.pct;
+    os.bat_usb  = bs.usb_only ? 1 : 0;
+    os.bat_warn = bs.low_warn ? 1 : 0;
+    os.bat_crit = bs.critical ? 1 : 0;
+
+    os.cyrf_ok      = ss.cyrf_ok() ? 1 : 0;
+    os.cyrf_binding = ss.binding() ? 1 : 0;
+
+    os.crsf_active  = cs.active ? 1 : 0;
+    os.crsf_link    = cs.link.valid ? 1 : 0;
+    os.crsf_lq      = cs.link.valid ? cs.link.uplink_lq : 0;
+    os.crsf_rssi    = cs.link.valid ? cs.link.uplink_rssi_1 : 0;
+    os.crsf_baud    = cs.baud;
+    os.crsf_rate_hz = cs.eff_rate_hz;
+    os.crsf_locked  = cs.sync_locked ? 1 : 0;
+    os.crsf_sup     = cs.tx_suppressed ? 1 : 0;
+    os.crsf_tx      = cs.tx_frames;
+
+    const auto ws = web.wifiState();
+    os.wifi_sta = (ws == TqiWebUi::WIFI_STATE_STA_OK) ? 1
+                : (ws == TqiWebUi::WIFI_STATE_CONNECTING ? 2
+                : (ws == TqiWebUi::WIFI_STATE_AP_FALLBACK ? 3 : 0));
+}
 
 static void syncCrsfFromActiveModel() {
     if (web.otaBusy()) {
@@ -46,6 +109,8 @@ static void printHelp() {
     Serial.println(F("  info                          - request FW/OPTBL/UID"));
     Serial.println(F("  stats                         - print UART & CRSF counters"));
     Serial.println(F("  cal                           - push calibrated endpoints to STM8"));
+    Serial.println(F("  bat                           - read 2S battery voltage (GPIO0)"));
+    Serial.println(F("  oled [32|64] [flip 0|1]       - query or configure SSD1306 OLED"));
     Serial.println(F("  swim probe|reset|flash <bytes>- probe/reset/flash STM8 Intel HEX via SWIM"));
     Serial.println(F("  boot                          - kick STM8 to UART3 ROM bootloader"));
     Serial.println(F("  help                          - show this help"));
@@ -207,6 +272,25 @@ static void handleConsoleLine(char *line) {
     } else if (strcmp(tok, "cal") == 0) {
         store.syncCalToStm8(tqi);
         Serial.println(F("TX CMD_SET_CAL -> STM8 endpoints synced & throttle neutral re-armed"));
+    } else if (strcmp(tok, "bat") == 0) {
+        const auto &b = bat.status();
+        Serial.printf("BAT %u mV (%.2f V, %u%%) adc=%u mV usb=%d warn=%d crit=%d [warn=%u crit=%u scale=%u‰]\n",
+                      b.mv, b.mv / 1000.0f, b.pct, b.adc_mv,
+                      b.usb_only ? 1 : 0, b.low_warn ? 1 : 0, b.critical ? 1 : 0,
+                      store.cfg().vbat_warn_mv, store.cfg().vbat_crit_mv, store.cfg().vbat_scale_pm);
+    } else if (strcmp(tok, "oled") == 0) {
+        char *harg = strtok(nullptr, " ");
+        char *farg = strtok(nullptr, " ");
+        if (harg) {
+            int h = atoi(harg);
+            if (h == 32 || h == 64) store.cfg().oled_height = static_cast<uint8_t>(h);
+            if (farg) store.cfg().oled_flip = (atoi(farg) != 0) ? 1 : 0;
+            store.saveRadio();
+            oled.configure(store.cfg().oled_height, store.cfg().oled_flip != 0);
+        }
+        Serial.printf("OLED present=%d addr=0x%02X %ux%u flip=%u\n",
+                      oled.isPresent() ? 1 : 0, oled.address(), 128,
+                      store.cfg().oled_height, store.cfg().oled_flip);
     } else if (strcmp(tok, "swim") == 0) {
         char *sub = strtok(nullptr, " ");
         if (sub && strcmp(sub, "reset") == 0) {
@@ -337,6 +421,11 @@ void setup() {
 
     Serial.println(F("\nTraxxas TQi ESP32-C3 (UART1 + Models + EdgeTX Mixer + WebUI)"));
     store.begin();
+    bat.begin();
+    oled.begin(store.cfg().oled_height, store.cfg().oled_flip != 0);
+    Serial.printf("OLED: %s (0x%02X, 128x%u, flip=%u)\n",
+                  oled.isPresent() ? "OK" : "not detected",
+                  oled.address(), store.cfg().oled_height, store.cfg().oled_flip);
     tqi.begin();
     store.syncToStm8(tqi);
     syncCrsfFromActiveModel();
@@ -356,9 +445,21 @@ void setup() {
 
 void loop() {
     tqi.update();
+    bat.update(store.cfg().vbat_warn_mv, store.cfg().vbat_crit_mv, store.cfg().vbat_scale_pm);
+    web.setBatteryTelemetry(bat.status().mv, bat.status().pct, bat.status().usb_only,
+                            bat.status().low_warn, bat.status().critical,
+                            oled.isPresent(), oled.address());
     store.evaluate(tqi.input(), tqi.isFresh(), mixer_out);
     syncCrsfFromActiveModel();
     crsf.update(mixer_out);
+    oled.configure(store.cfg().oled_height, store.cfg().oled_flip != 0);
+    OledState os;
+    populateOledState(os);
+    int8_t oled_sel = oled.update(os);
+    if (oled_sel >= 0 && oled_sel < MAX_MODELS && store.setActiveModel(static_cast<uint8_t>(oled_sel))) {
+        store.saveRadio();
+        store.syncToStm8(tqi);
+    }
     web.update(mixer_out);
 
     while (Serial.available() > 0) {

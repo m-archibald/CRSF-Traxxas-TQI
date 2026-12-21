@@ -22,6 +22,8 @@ public:
     void update(const MixerOutputs &last_out);
     void setWifiPower(uint8_t quarter_dbm);
     void applyWifiConfig();
+    void setBatteryTelemetry(uint16_t mv, uint8_t pct, bool usb_only, bool low_warn, bool crit,
+                             bool oled_ok, uint8_t oled_addr);
     bool isRunning() const { return _running; }
     bool otaBusy() const { return _ota_busy; }
     WifiState wifiState() const { return _wifi_state; }
@@ -56,6 +58,7 @@ private:
     void handleWifiPower();
     void handleWifiSta();
     void handleWifiScan();
+    void handleHwCfg();
     void handleBoot();
     void handleSwimProbe();
     void handleFwStm8Upload();
@@ -97,4 +100,12 @@ private:
     const char   *_ota_err        = "";
     bool          _reboot_pending = false;
     uint32_t      _reboot_at_ms   = 0;
+
+    uint16_t      _bat_mv         = 0;
+    uint8_t       _bat_pct        = 0;
+    bool          _bat_usb        = true;
+    bool          _bat_warn       = false;
+    bool          _bat_crit       = false;
+    bool          _oled_ok        = false;
+    uint8_t       _oled_addr      = 0x3C;
 };

@@ -17,9 +17,10 @@ firmware/controller/*.cdb
 firmware/controller/*.adb
 firmware/controller/*.ihx
 
-# Python bytecode
+# Python bytecode & host sim shared libs
 __pycache__/
 *.py[cod]
+tools/oled_sim/*.so
 
 # OS / editor clutter
 .DS_Store

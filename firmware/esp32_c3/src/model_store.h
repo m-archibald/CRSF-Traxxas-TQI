@@ -109,6 +109,11 @@ struct RadioConfig {
     char        wifi_ssid[WIFI_SSID_LEN];  // Home Wi-Fi SSID (empty = AP only)
     char        wifi_pass[WIFI_PASS_LEN];  // Home Wi-Fi password
     char        wifi_host[WIFI_HOST_LEN];  // mDNS hostname (default "tqi")
+    uint16_t    vbat_warn_mv;              // 2S low-bat warning threshold (default 6800 mV)
+    uint16_t    vbat_crit_mv;              // 2S critical threshold (default 6400 mV)
+    uint16_t    vbat_scale_pm;             // Divider calibration permille (default 1000 = 1.000x)
+    uint8_t     oled_height;               // 32 (half-height default) or 64
+    uint8_t     oled_flip;                 // 1 = 180 deg upside-down (default), 0 = normal
     InputCal    cal[NUM_ANALOG_IN];
     ThrottleCal thr_cal;
     ModelConfig models[MAX_MODELS];

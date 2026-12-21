@@ -334,6 +334,40 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
     </div>
 
     <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <b>2S Battery (GPIO0) &amp; OLED Display (I²C)</b>
+        <span id="batHdrPill" class="pill">USB</span>
+      </div>
+      <div class="mform">
+        <div>
+          <label>Low Warn (mV)</label>
+          <input id="batWarn" type="number" min="5600" max="8200" step="50" value="6800">
+        </div>
+        <div>
+          <label>Critical (mV)</label>
+          <input id="batCrit" type="number" min="5200" max="7800" step="50" value="6400">
+        </div>
+        <div>
+          <label>Divider Trim (‰)</label>
+          <input id="batScale" type="number" min="850" max="1150" step="1" value="1000">
+        </div>
+        <div>
+          <label>OLED Panel</label>
+          <select id="oledH">
+            <option value="32">128×32 (half-height)</option>
+            <option value="64">128×64 (full)</option>
+          </select>
+        </div>
+        <div>
+          <label style="display:flex;align-items:center;gap:6px;text-transform:none;font-size:12px;color:var(--tx);cursor:pointer;margin-bottom:7px">
+            <input id="oledFlip" type="checkbox" checked> Flip 180° (upside-down)
+          </label>
+        </div>
+        <div><button class="pri" onclick="saveHwCfg()">Save HW Settings</button></div>
+      </div>
+    </div>
+
+    <div class="card">
       <b>Wi-Fi Radio &amp; Firmware Maintenance</b>
       <div class="mform" style="margin-top:10px">
         <div>
@@ -455,6 +489,11 @@ async function loadConfig(){
   document.getElementById('wifiHost').value = CFG.wifi_host || 'tqi';
   document.getElementById('wifiPass').value = '';
   document.getElementById('wifiPass').placeholder = CFG.wifi_pass_set ? '(saved — leave blank to keep)' : 'Wi-Fi password';
+  if(CFG.vbat_warn) document.getElementById('batWarn').value = CFG.vbat_warn;
+  if(CFG.vbat_crit) document.getElementById('batCrit').value = CFG.vbat_crit;
+  if(CFG.vbat_scale) document.getElementById('batScale').value = CFG.vbat_scale;
+  if(CFG.oled_h) document.getElementById('oledH').value = String(CFG.oled_h);
+  if(CFG.oled_flip!==undefined) document.getElementById('oledFlip').checked = (CFG.oled_flip!==0);
   renderModels();
   renderMixList();
   renderChLimits();
@@ -713,6 +752,15 @@ function delMix(){
   post('/api/mix/del',{idx:editIdx});
 }
 function setWifiPwr(){ post('/api/wifi/power',{qdbm:+document.getElementById('wifiPwr').value}); }
+function saveHwCfg(){
+  post('/api/hw/cfg',{
+    vbat_warn:+document.getElementById('batWarn').value,
+    vbat_crit:+document.getElementById('batCrit').value,
+    vbat_scale:+document.getElementById('batScale').value,
+    oled_h:+document.getElementById('oledH').value,
+    oled_flip:document.getElementById('oledFlip').checked ? 1 : 0
+  });
+}
 async function saveWifiSta(){
   const ssid = document.getElementById('wifiSsid').value.trim();
   const pass = document.getElementById('wifiPass').value;
@@ -956,9 +1004,16 @@ function renderLive(){
   if(wp2){ wp2.textContent = wLabel; wp2.className = wCls; }
   if(fep && STATE.esp_fw){ fep.textContent = `ESP v${STATE.esp_fw}`; }
 
+  const bp2 = document.getElementById('batHdrPill');
+  if(bp2){
+    bp2.textContent = STATE.bat_usb ? 'USB ONLY' : `${((STATE.bat_mv||0)/1000).toFixed(2)}V (${STATE.bat_pct||0}%)`;
+    bp2.className = 'pill ' + (STATE.bat_usb ? '' : (STATE.bat_crit ? 'bad' : (STATE.bat_warn ? 'warn' : 'ok')));
+  }
   const ss = document.getElementById('sysStats');
   ss.replaceChildren(
     el('b',null,'Telemetry'), el('span',null,`${STATE.hz.toFixed(1)} Hz  (ok=${STATE.ok} drops=${STATE.drops} crc=${STATE.crc})`),
+    el('b',null,'Battery (2S)'), el('span',null, STATE.bat_usb ? 'USB only (<1.0 V on GPIO0)' : `${((STATE.bat_mv||0)/1000).toFixed(2)} V (${STATE.bat_pct||0}%)${STATE.bat_crit?' CRITICAL':(STATE.bat_warn?' LOW':'')}`),
+    el('b',null,'OLED (I²C)'), el('span',null, STATE.oled_ok ? `SSD1306 ${STATE.oled_addr} • 128×${STATE.oled_h||32} ${STATE.oled_flip?'(flip 180°)':''}` : 'Not detected on GPIO6/GPIO5'),
     el('b',null,'ESP32-C3 FW'), el('span',null,`v${STATE.esp_fw||'?'}  •  http://${STATE.wifi_host||'tqi'}.local/`),
     el('b',null,'STM8 FW'), el('span',null,`v${STATE.fw}  OPTBL=${STATE.optbl?'ON':'OFF'}  CYRF=${STATE.cyrf?'ON':'OFF'} (SPI ${STATE.cyrf_ok?'OK':'--'})`),
     el('b',null,'LEDs'), el('span',null,`Green ${STATE.gd}% (${STATE.gon}/${STATE.goff}ms) • Red ${STATE.rd}% (${STATE.ron}/${STATE.roff}ms)`),

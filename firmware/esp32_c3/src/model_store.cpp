@@ -158,6 +158,11 @@ void ModelStore::resetAllDefaults() {
     _cfg.wifi_pass[0] = '\0';
     strncpy(_cfg.wifi_host, "tqi", WIFI_HOST_LEN - 1);
     _cfg.wifi_host[WIFI_HOST_LEN - 1] = '\0';
+    _cfg.vbat_warn_mv  = 6800; // 3.40 V/cell (2S)
+    _cfg.vbat_crit_mv  = 6400; // 3.20 V/cell (2S)
+    _cfg.vbat_scale_pm = 1000; // 1.000x exact 20k/6.8k ratio
+    _cfg.oled_height   = 32;   // half-height 128x32 default
+    _cfg.oled_flip     = 1;    // mounted upside down (180 deg)
 
     // Hardware cal seeded from README.md measurements (all models start empty!)
     _cfg.cal[0] = {  40, 469, 1006, 8 }; // ST (PB0)
@@ -217,6 +222,21 @@ bool ModelStore::loadRadio() {
         strncpy(_cfg.wifi_host, "tqi", WIFI_HOST_LEN - 1);
         _cfg.wifi_host[WIFI_HOST_LEN - 1] = '\0';
     }
+    if (getIntIn(s, "vbat_warn", 0, end, v) && v >= 5600 && v <= 8200) {
+        _cfg.vbat_warn_mv = static_cast<uint16_t>(v);
+    }
+    if (getIntIn(s, "vbat_crit", 0, end, v) && v >= 5200 && v <= 7800) {
+        _cfg.vbat_crit_mv = static_cast<uint16_t>(v);
+    }
+    if (getIntIn(s, "vbat_scale", 0, end, v) && v >= 850 && v <= 1150) {
+        _cfg.vbat_scale_pm = static_cast<uint16_t>(v);
+    }
+    if (getIntIn(s, "oled_h", 0, end, v) && (v == 32 || v == 64)) {
+        _cfg.oled_height = static_cast<uint8_t>(v);
+    }
+    if (getIntIn(s, "oled_flip", 0, end, v)) {
+        _cfg.oled_flip = v ? 1 : 0;
+    }
     for (uint8_t i = 0; i < NUM_ANALOG_IN; ++i) {
         char key[8];
         snprintf(key, sizeof(key), "cal%u", i);
@@ -266,12 +286,17 @@ bool ModelStore::loadModel(uint8_t idx) {
 bool ModelStore::saveRadio() {
     if (!_fs_ok) return false;
     String s;
-    s.reserve(448);
+    s.reserve(512);
     s += "{\"v\":1,\"active\":"; s += _cfg.active_model;
     s += ",\"wifi_pwr\":"; s += _cfg.wifi_tx_power_quarter_dbm;
     s += ",\"wifi_ssid\":"; appendJsonStr(s, _cfg.wifi_ssid);
     s += ",\"wifi_pass\":"; appendJsonStr(s, _cfg.wifi_pass);
     s += ",\"wifi_host\":"; appendJsonStr(s, _cfg.wifi_host);
+    s += ",\"vbat_warn\":"; s += _cfg.vbat_warn_mv;
+    s += ",\"vbat_crit\":"; s += _cfg.vbat_crit_mv;
+    s += ",\"vbat_scale\":"; s += _cfg.vbat_scale_pm;
+    s += ",\"oled_h\":"; s += _cfg.oled_height;
+    s += ",\"oled_flip\":"; s += _cfg.oled_flip;
     for (uint8_t i = 0; i < NUM_ANALOG_IN; ++i) {
         s += ",\"cal"; s += i; s += "\":[";
         s += _cfg.cal[i].min_raw; s += ',';

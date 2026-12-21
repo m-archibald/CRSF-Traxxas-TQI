@@ -87,6 +87,17 @@ void TqiWebUi::applyWifiConfig() {
     _wifi_switch_ms = millis() + WIFI_SWITCH_DELAY_MS;
 }
 
+void TqiWebUi::setBatteryTelemetry(uint16_t mv, uint8_t pct, bool usb_only, bool low_warn, bool crit,
+                                   bool oled_ok, uint8_t oled_addr) {
+    _bat_mv    = mv;
+    _bat_pct   = pct;
+    _bat_usb   = usb_only;
+    _bat_warn  = low_warn;
+    _bat_crit  = crit;
+    _oled_ok   = oled_ok;
+    _oled_addr = oled_addr;
+}
+
 void TqiWebUi::begin(const char *ap_ssid, const char *ap_pass) {
     _ap_ssid = ap_ssid;
     _ap_pass = ap_pass;
@@ -267,6 +278,7 @@ void TqiWebUi::registerRoutes() {
     _server.on("/api/wifi/power", HTTP_POST, [this]() { handleWifiPower(); });
     _server.on("/api/wifi/sta", HTTP_POST, [this]() { handleWifiSta(); });
     _server.on("/api/wifi/scan", HTTP_POST, [this]() { handleWifiScan(); });
+    _server.on("/api/hw/cfg", HTTP_POST, [this]() { handleHwCfg(); });
     _server.on("/api/boot", HTTP_POST, [this]() { handleBoot(); });
     _server.on("/api/swim/probe", HTTP_POST, [this]() { handleSwimProbe(); });
     _server.on("/api/fw/stm8", HTTP_POST,
@@ -325,7 +337,10 @@ void TqiWebUi::handleGetState() {
         "\"fw\":\"%u.%u\",\"esp_fw\":\"%s\",\"optbl\":%s,\"cyrf\":%s,\"cyrf_ok\":%s,\"binding\":%s,"
         "\"gd\":%u,\"gon\":%u,\"goff\":%u,\"rd\":%u,\"ron\":%u,\"roff\":%u,"
         "\"uid\":\"%s\",\"wifi_pwr\":%u,\"wifi_mode\":\"%s\",\"wifi_ip\":\"%s\",\"wifi_rssi\":%ld,"
-        "\"wifi_host\":\"%s\",\"ota_busy\":%s,\"heap\":%lu,\"fs_ok\":%s,\"fs_used\":%lu,\"fs_total\":%lu,"
+        "\"wifi_host\":\"%s\",\"ota_busy\":%s,"
+        "\"bat_mv\":%u,\"bat_pct\":%u,\"bat_usb\":%s,\"bat_warn\":%s,\"bat_crit\":%s,"
+        "\"oled_ok\":%s,\"oled_addr\":\"0x%02X\",\"oled_h\":%u,\"oled_flip\":%u,"
+        "\"heap\":%lu,\"fs_ok\":%s,\"fs_used\":%lu,\"fs_total\":%lu,"
         "\"sync_q\":%u,\"sync_ok\":%lu,\"sync_err\":%lu,"
         "\"crsf\":%s,\"crsf_baud\":%lu,\"crsf_rate\":%u,\"crsf_sync\":%s,"
         "\"crsf_int\":%lu,\"crsf_off\":%ld,\"crsf_sup\":%s,\"crsf_tx\":%lu,"
@@ -342,6 +357,10 @@ void TqiWebUi::handleGetState() {
         wifiStateName(), wip_s, static_cast<long>(wrssi),
         _store.cfg().wifi_host[0] ? _store.cfg().wifi_host : "tqi",
         _ota_busy ? "true" : "false",
+        _bat_mv, _bat_pct, _bat_usb ? "true" : "false",
+        _bat_warn ? "true" : "false", _bat_crit ? "true" : "false",
+        _oled_ok ? "true" : "false", _oled_addr,
+        _store.cfg().oled_height, _store.cfg().oled_flip,
         static_cast<unsigned long>(ESP.getFreeHeap()),
         _store.fsReady() ? "true" : "false",
         static_cast<unsigned long>(_store.fsUsedBytes()),
@@ -367,6 +386,11 @@ void TqiWebUi::handleGetConfig() {
     s += ",\"wifi_ssid\":"; appendJsonEscaped(s, c.wifi_ssid);
     s += ",\"wifi_pass_set\":"; s += (c.wifi_pass[0] != '\0') ? "true" : "false";
     s += ",\"wifi_host\":"; appendJsonEscaped(s, c.wifi_host[0] ? c.wifi_host : "tqi");
+    s += ",\"vbat_warn\":"; s += c.vbat_warn_mv;
+    s += ",\"vbat_crit\":"; s += c.vbat_crit_mv;
+    s += ",\"vbat_scale\":"; s += c.vbat_scale_pm;
+    s += ",\"oled_h\":"; s += c.oled_height;
+    s += ",\"oled_flip\":"; s += c.oled_flip;
     s += ",\"thr_cal\":{\"fwd\":"; s += c.thr_cal.full_fwd;
     s += ",\"rev\":"; s += c.thr_cal.full_rev;
     s += ",\"m50\":"; s += c.thr_cal.mid_50_50;
@@ -772,6 +796,19 @@ void TqiWebUi::handleWifiScan() {
         WiFi.mode(WIFI_AP);
     }
     _server.send(200, "application/json", s);
+}
+
+void TqiWebUi::handleHwCfg() {
+    String body = _server.arg("plain");
+    auto &c = _store.cfg();
+    int32_t v = 0;
+    if (jsonGetInt(body, "vbat_warn", v) && v >= 5600 && v <= 8200) c.vbat_warn_mv = static_cast<uint16_t>(v);
+    if (jsonGetInt(body, "vbat_crit", v) && v >= 5200 && v <= 7800) c.vbat_crit_mv = static_cast<uint16_t>(v);
+    if (jsonGetInt(body, "vbat_scale", v) && v >= 850 && v <= 1150) c.vbat_scale_pm = static_cast<uint16_t>(v);
+    if (jsonGetInt(body, "oled_h", v) && (v == 32 || v == 64)) c.oled_height = static_cast<uint8_t>(v);
+    if (jsonGetInt(body, "oled_flip", v)) c.oled_flip = v ? 1 : 0;
+    _store.saveRadio();
+    sendJsonOk();
 }
 
 void TqiWebUi::handleBoot() {
