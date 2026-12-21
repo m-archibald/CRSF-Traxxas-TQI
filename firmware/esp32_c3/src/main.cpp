@@ -14,6 +14,10 @@ static TqiWebUi     web(tqi, store, crsf, swim);
 static MixerOutputs mixer_out{};
 
 static void syncCrsfFromActiveModel() {
+    if (web.otaBusy()) {
+        crsf.end();
+        return;
+    }
     const auto &m = store.activeModel();
     if (m.used && m.module_type == MOD_ELRS_MLRS) {
         crsf.begin(m.crsf_baud_idx, m.crsf_rate_hz, m.crsf_phase_lock != 0);
@@ -30,7 +34,8 @@ static bool     print_stream = false; // off by default now that WebUI is live
 static void printHelp() {
     Serial.println(F("\nCommands:"));
     Serial.println(F("  stream on|off                 - toggle 10 Hz USB readout"));
-    Serial.println(F("  ip                            - print WebUI AP IP"));
+    Serial.println(F("  ip                            - print WebUI Wi-Fi mode, IP & mDNS"));
+    Serial.println(F("  wifi [set <ssid> [pass]|clear]- show or configure home Wi-Fi STA"));
     Serial.println(F("  models                        - list stored models"));
     Serial.println(F("  model <1-8>                   - switch active model"));
     Serial.println(F("  hb on|off                     - toggle 1 Hz heartbeat to STM8"));
@@ -59,7 +64,47 @@ static void handleConsoleLine(char *line) {
     if (strcmp(tok, "help") == 0) {
         printHelp();
     } else if (strcmp(tok, "ip") == 0) {
-        Serial.printf("AP SSID: TQi-Config   URL: http://%s/\n", web.ip().toString().c_str());
+        const char *host = store.cfg().wifi_host[0] ? store.cfg().wifi_host : "tqi";
+        Serial.printf("Wi-Fi=%s  IP=http://%s/  mDNS=http://%s.local/  SSID=%s\n",
+                      web.wifiStateName(), web.ip().toString().c_str(), host,
+                      store.cfg().wifi_ssid[0] ? store.cfg().wifi_ssid : "TQi-Config");
+    } else if (strcmp(tok, "wifi") == 0) {
+        char *sub = strtok(nullptr, " ");
+        if (!sub) {
+            Serial.printf("mode=%s sta_ssid='%s' pass_set=%d host='%s' ip=%s\n",
+                          web.wifiStateName(),
+                          store.cfg().wifi_ssid,
+                          store.cfg().wifi_pass[0] ? 1 : 0,
+                          store.cfg().wifi_host,
+                          web.ip().toString().c_str());
+        } else if (strcmp(sub, "clear") == 0) {
+            store.cfg().wifi_ssid[0] = '\0';
+            store.cfg().wifi_pass[0] = '\0';
+            store.saveRadio();
+            web.applyWifiConfig();
+            Serial.println(F("Home Wi-Fi cleared -> switching to AP (TQi-Config / 10.0.0.1)"));
+        } else if (strcmp(sub, "set") == 0) {
+            char *ssid = strtok(nullptr, " ");
+            char *pass = strtok(nullptr, "");
+            if (!ssid || !ssid[0]) {
+                Serial.println(F("Usage: wifi set <ssid> [password]"));
+                return;
+            }
+            strncpy(store.cfg().wifi_ssid, ssid, WIFI_SSID_LEN - 1);
+            store.cfg().wifi_ssid[WIFI_SSID_LEN - 1] = '\0';
+            if (pass) {
+                strncpy(store.cfg().wifi_pass, pass, WIFI_PASS_LEN - 1);
+                store.cfg().wifi_pass[WIFI_PASS_LEN - 1] = '\0';
+            } else {
+                store.cfg().wifi_pass[0] = '\0';
+            }
+            store.saveRadio();
+            web.applyWifiConfig();
+            Serial.printf("Home Wi-Fi saved ('%s') -> connecting (15 s -> AP fallback)\n",
+                          store.cfg().wifi_ssid);
+        } else {
+            Serial.println(F("Usage: wifi [set <ssid> [pass] | clear]"));
+        }
     } else if (strcmp(tok, "models") == 0) {
         for (uint8_t i = 0; i < MAX_MODELS; ++i) {
             Serial.printf("  %s%u: %s (%u mixes)\n",
@@ -255,7 +300,9 @@ void setup() {
     syncCrsfFromActiveModel();
     web.begin("TQi-Config", "traxxastqi");
 
-    Serial.printf("WebUI AP: TQi-Config  pass: traxxastqi  http://%s/  (TX=%.1f dBm)\n",
+    Serial.printf("ESP32-C3 FW v%s  |  Wi-Fi: %s  URL: http://%s/  (TX=%.1f dBm)\n",
+                  TQI_ESP_FW_VERSION,
+                  web.wifiStateName(),
                   web.ip().toString().c_str(),
                   store.cfg().wifi_tx_power_quarter_dbm / 4.0f);
     Serial.printf("Active slot: %u (%s, %u mixes)\n",

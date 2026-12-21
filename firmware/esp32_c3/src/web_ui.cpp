@@ -2,25 +2,104 @@
 #include "web_ui_html.h"
 #include <LittleFS.h>
 #include <WiFi.h>
+#include <ESPmDNS.h>
+#include <Update.h>
 #include <esp_wifi.h>
 #include <string.h>
 #include <stdlib.h>
 
 namespace {
-constexpr const char *STM8_FW_TMP = "/tmp_stm8.fw";
+constexpr const char *STM8_FW_TMP          = "/tmp_stm8.fw";
+constexpr uint32_t    WIFI_STA_TIMEOUT_MS  = 15000;
+constexpr uint32_t    WIFI_LOST_FALLBK_MS  = 20000;
+constexpr uint32_t    WIFI_SWITCH_DELAY_MS = 400;
+constexpr uint32_t    OTA_REBOOT_DELAY_MS  = 600;
 }
 
 TqiWebUi::TqiWebUi(TqiUart &uart, ModelStore &store, CrsfTx &crsf, Stm8Swim &swim)
     : _uart(uart), _store(store), _crsf(crsf), _swim(swim) {}
 
-void TqiWebUi::begin(const char *ap_ssid, const char *ap_pass) {
+void TqiWebUi::sanitizeHost(const char *in, char *out, size_t max_len) {
+    size_t n = 0;
+    if (in) {
+        for (const char *p = in; *p && n < max_len - 1; ++p) {
+            char c = *p;
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c == '-' && n > 0)) {
+                out[n++] = c;
+            }
+        }
+    }
+    while (n > 0 && out[n - 1] == '-') n--;
+    if (n == 0) {
+        strncpy(out, "tqi", max_len - 1);
+        out[max_len - 1] = '\0';
+    } else {
+        out[n] = '\0';
+    }
+}
+
+void TqiWebUi::stopMdns() {
+    if (_mdns_ok) {
+        MDNS.end();
+        _mdns_ok = false;
+    }
+}
+
+void TqiWebUi::startAp(bool is_fallback) {
+    stopMdns();
+    WiFi.disconnect(false, false);
     WiFi.mode(WIFI_AP);
     const IPAddress ap_ip(10, 0, 0, 1);
     const IPAddress ap_gw(10, 0, 0, 1);
     const IPAddress ap_mask(255, 255, 255, 0);
     WiFi.softAPConfig(ap_ip, ap_gw, ap_mask);
-    WiFi.softAP(ap_ssid, ap_pass);
+    WiFi.softAP(_ap_ssid, _ap_pass);
     setWifiPower(_store.cfg().wifi_tx_power_quarter_dbm);
+    _wifi_state = is_fallback ? WIFI_STATE_AP_FALLBACK : WIFI_STATE_AP;
+    _wifi_t0_ms = millis();
+    Serial.printf("Wi-Fi %s: SSID=%s  http://%s/\n",
+                  is_fallback ? "AP fallback" : "AP",
+                  _ap_ssid, WiFi.softAPIP().toString().c_str());
+}
+
+void TqiWebUi::startSta() {
+    const auto &c = _store.cfg();
+    if (c.wifi_ssid[0] == '\0') {
+        startAp(false);
+        return;
+    }
+    stopMdns();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname(c.wifi_host[0] ? c.wifi_host : "tqi");
+    WiFi.setAutoReconnect(true);
+    setWifiPower(c.wifi_tx_power_quarter_dbm);
+    WiFi.begin(c.wifi_ssid, c.wifi_pass);
+    _wifi_state = WIFI_STATE_CONNECTING;
+    _wifi_t0_ms = millis();
+    Serial.printf("Wi-Fi STA: connecting to '%s' (timeout %lu s -> AP fallback)…\n",
+                  c.wifi_ssid, static_cast<unsigned long>(WIFI_STA_TIMEOUT_MS / 1000));
+}
+
+void TqiWebUi::applyWifiConfig() {
+    _wifi_switch = true;
+    _wifi_switch_ms = millis() + WIFI_SWITCH_DELAY_MS;
+}
+
+void TqiWebUi::begin(const char *ap_ssid, const char *ap_pass) {
+    _ap_ssid = ap_ssid;
+    _ap_pass = ap_pass;
+    if (_store.cfg().wifi_host[0] == '\0') {
+        strncpy(_store.cfg().wifi_host, "tqi", WIFI_HOST_LEN - 1);
+    }
+
+    // Initialize Wi-Fi/lwIP BEFORE _server.begin() (otherwise lwIP asserts Invalid mbox)
+    if (_store.cfg().wifi_ssid[0] != '\0') {
+        startSta();
+    } else {
+        startAp(false);
+    }
 
     registerRoutes();
     _server.begin();
@@ -34,14 +113,63 @@ void TqiWebUi::setWifiPower(uint8_t quarter_dbm) {
     esp_wifi_set_max_tx_power(static_cast<int8_t>(quarter_dbm));
 }
 
+const char *TqiWebUi::wifiStateName() const {
+    switch (_wifi_state) {
+        case WIFI_STATE_CONNECTING:  return "connecting";
+        case WIFI_STATE_STA_OK:      return "sta";
+        case WIFI_STATE_AP_FALLBACK: return "ap_fallback";
+        default:                     return "ap";
+    }
+}
+
 IPAddress TqiWebUi::ip() const {
-    return WiFi.softAPIP();
+    return (_wifi_state == WIFI_STATE_STA_OK) ? WiFi.localIP() : WiFi.softAPIP();
 }
 
 void TqiWebUi::update(const MixerOutputs &last_out) {
     _out = last_out;
     if (_running) {
         _server.handleClient();
+    }
+
+    const uint32_t now = millis();
+    if (_reboot_pending && static_cast<int32_t>(now - _reboot_at_ms) >= 0) {
+        _reboot_pending = false;
+        ESP.restart();
+    }
+    if (_wifi_switch && static_cast<int32_t>(now - _wifi_switch_ms) >= 0) {
+        _wifi_switch = false;
+        if (_store.cfg().wifi_ssid[0] != '\0') {
+            startSta();
+        } else {
+            startAp(false);
+        }
+        return; // don't compare stale `now` against fresh `_wifi_t0_ms`
+    }
+
+    if (_wifi_state == WIFI_STATE_CONNECTING) {
+        if (WiFi.status() == WL_CONNECTED) {
+            _wifi_state = WIFI_STATE_STA_OK;
+            _wifi_t0_ms = now;
+            const char *host = _store.cfg().wifi_host[0] ? _store.cfg().wifi_host : "tqi";
+            _mdns_ok = MDNS.begin(host);
+            if (_mdns_ok) {
+                MDNS.addService("http", "tcp", 80);
+            }
+            Serial.printf("Wi-Fi STA OK: http://%s/  (http://%s.local/  RSSI %d dBm)\n",
+                          WiFi.localIP().toString().c_str(), host, WiFi.RSSI());
+        } else if (now - _wifi_t0_ms >= WIFI_STA_TIMEOUT_MS) {
+            startAp(true);
+        }
+    } else if (_wifi_state == WIFI_STATE_STA_OK) {
+        if (WiFi.status() != WL_CONNECTED) {
+            if (_wifi_t0_ms == 0) _wifi_t0_ms = now;
+            if (now - _wifi_t0_ms >= WIFI_LOST_FALLBK_MS) {
+                startAp(true);
+            }
+        } else {
+            _wifi_t0_ms = 0;
+        }
     }
 }
 
@@ -137,11 +265,16 @@ void TqiWebUi::registerRoutes() {
     _server.on("/api/bind", HTTP_POST, [this]() { handleBind(); });
     _server.on("/api/info", HTTP_POST, [this]() { handleInfo(); });
     _server.on("/api/wifi/power", HTTP_POST, [this]() { handleWifiPower(); });
+    _server.on("/api/wifi/sta", HTTP_POST, [this]() { handleWifiSta(); });
+    _server.on("/api/wifi/scan", HTTP_POST, [this]() { handleWifiScan(); });
     _server.on("/api/boot", HTTP_POST, [this]() { handleBoot(); });
     _server.on("/api/swim/probe", HTTP_POST, [this]() { handleSwimProbe(); });
     _server.on("/api/fw/stm8", HTTP_POST,
                [this]() { handleFwStm8Done(); },
                [this]() { handleFwStm8Upload(); });
+    _server.on("/api/fw/esp", HTTP_POST,
+               [this]() { handleFwEspDone(); },
+               [this]() { handleFwEspUpload(); });
 }
 
 void TqiWebUi::handleRoot() {
@@ -163,7 +296,13 @@ void TqiWebUi::handleGetState() {
     }
 
     const auto &cs  = _crsf.stats();
-    char buf[1024];
+    const char *wip_s = "";
+    char wip_buf[20];
+    snprintf(wip_buf, sizeof(wip_buf), "%s", ip().toString().c_str());
+    wip_s = wip_buf;
+    const int32_t wrssi = (_wifi_state == WIFI_STATE_STA_OK) ? WiFi.RSSI() : 0;
+
+    char buf[1280];
     int n = snprintf(buf, sizeof(buf),
         "{\"fresh\":%s,\"hb\":%s,\"hz\":%.1f,\"ok\":%lu,\"drops\":%lu,\"crc\":%lu,"
         "\"raw\":[%u,%u,%u,%u],\"btns\":[%d,%d,%d],\"max_ch\":%u,"
@@ -183,15 +322,16 @@ void TqiWebUi::handleGetState() {
     }
     snprintf(buf + n, sizeof(buf) - n,
         "],\"thr_mode\":%u,\"thr_safe\":%s,"
-        "\"fw\":\"%u.%u\",\"optbl\":%s,\"cyrf\":%s,\"cyrf_ok\":%s,\"binding\":%s,"
+        "\"fw\":\"%u.%u\",\"esp_fw\":\"%s\",\"optbl\":%s,\"cyrf\":%s,\"cyrf_ok\":%s,\"binding\":%s,"
         "\"gd\":%u,\"gon\":%u,\"goff\":%u,\"rd\":%u,\"ron\":%u,\"roff\":%u,"
-        "\"uid\":\"%s\",\"wifi_pwr\":%u,\"heap\":%lu,\"fs_ok\":%s,\"fs_used\":%lu,\"fs_total\":%lu,"
+        "\"uid\":\"%s\",\"wifi_pwr\":%u,\"wifi_mode\":\"%s\",\"wifi_ip\":\"%s\",\"wifi_rssi\":%ld,"
+        "\"wifi_host\":\"%s\",\"ota_busy\":%s,\"heap\":%lu,\"fs_ok\":%s,\"fs_used\":%lu,\"fs_total\":%lu,"
         "\"sync_q\":%u,\"sync_ok\":%lu,\"sync_err\":%lu,"
         "\"crsf\":%s,\"crsf_baud\":%lu,\"crsf_rate\":%u,\"crsf_sync\":%s,"
         "\"crsf_int\":%lu,\"crsf_off\":%ld,\"crsf_sup\":%s,\"crsf_tx\":%lu,"
         "\"crsf_rx\":%lu,\"crsf_link\":%s,\"crsf_lq\":%u,\"crsf_rssi\":%u}",
         _out.thr_mode, _out.thr_safe ? "true" : "false",
-        s.fw_major, s.fw_minor,
+        s.fw_major, s.fw_minor, TQI_ESP_FW_VERSION,
         s.optbl_en() ? "true" : "false",
         s.cyrf_enabled() ? "true" : "false",
         s.cyrf_ok() ? "true" : "false",
@@ -199,6 +339,9 @@ void TqiWebUi::handleGetState() {
         s.green_duty, s.green_on_ms, s.green_off_ms,
         s.red_duty, s.red_on_ms, s.red_off_ms,
         uid, _store.cfg().wifi_tx_power_quarter_dbm,
+        wifiStateName(), wip_s, static_cast<long>(wrssi),
+        _store.cfg().wifi_host[0] ? _store.cfg().wifi_host : "tqi",
+        _ota_busy ? "true" : "false",
         static_cast<unsigned long>(ESP.getFreeHeap()),
         _store.fsReady() ? "true" : "false",
         static_cast<unsigned long>(_store.fsUsedBytes()),
@@ -221,6 +364,9 @@ void TqiWebUi::handleGetConfig() {
     s.reserve(8192);
     s += "{\"active\":"; s += c.active_model;
     s += ",\"wifi_pwr\":"; s += c.wifi_tx_power_quarter_dbm;
+    s += ",\"wifi_ssid\":"; appendJsonEscaped(s, c.wifi_ssid);
+    s += ",\"wifi_pass_set\":"; s += (c.wifi_pass[0] != '\0') ? "true" : "false";
+    s += ",\"wifi_host\":"; appendJsonEscaped(s, c.wifi_host[0] ? c.wifi_host : "tqi");
     s += ",\"thr_cal\":{\"fwd\":"; s += c.thr_cal.full_fwd;
     s += ",\"rev\":"; s += c.thr_cal.full_rev;
     s += ",\"m50\":"; s += c.thr_cal.mid_50_50;
@@ -529,6 +675,105 @@ void TqiWebUi::handleWifiPower() {
     sendJsonOk();
 }
 
+void TqiWebUi::handleWifiSta() {
+    String body = _server.arg("plain");
+    auto &c = _store.cfg();
+    bool clear_all = false;
+    bool clear_pass = false;
+    jsonGetBool(body, "clear", clear_all);
+    jsonGetBool(body, "clear_pass", clear_pass);
+
+    if (clear_all) {
+        c.wifi_ssid[0] = '\0';
+        c.wifi_pass[0] = '\0';
+        _store.saveRadio();
+        applyWifiConfig();
+        _server.send(200, "application/json", "{\"ok\":true,\"mode\":\"ap\"}");
+        return;
+    }
+
+    char ssid[WIFI_SSID_LEN] = "";
+    char pass[WIFI_PASS_LEN] = "";
+    char host_raw[WIFI_HOST_LEN] = "";
+    char host_clean[WIFI_HOST_LEN] = "";
+
+    if (!jsonGetStr(body, "ssid", ssid, sizeof(ssid)) || ssid[0] == '\0') {
+        return sendJsonErr(400, "SSID required");
+    }
+    const bool same_ssid = (strcmp(ssid, c.wifi_ssid) == 0);
+    const bool has_pass_key = jsonGetStr(body, "pass", pass, sizeof(pass));
+
+    strncpy(c.wifi_ssid, ssid, WIFI_SSID_LEN - 1);
+    c.wifi_ssid[WIFI_SSID_LEN - 1] = '\0';
+
+    if (clear_pass) {
+        c.wifi_pass[0] = '\0';
+    } else if (has_pass_key && pass[0] != '\0') {
+        strncpy(c.wifi_pass, pass, WIFI_PASS_LEN - 1);
+        c.wifi_pass[WIFI_PASS_LEN - 1] = '\0';
+    } else if (!same_ssid) {
+        // Switching to a new SSID with blank password means open network
+        c.wifi_pass[0] = '\0';
+    }
+
+    if (jsonGetStr(body, "host", host_raw, sizeof(host_raw)) && host_raw[0] != '\0') {
+        sanitizeHost(host_raw, host_clean, sizeof(host_clean));
+        strncpy(c.wifi_host, host_clean, WIFI_HOST_LEN - 1);
+        c.wifi_host[WIFI_HOST_LEN - 1] = '\0';
+    }
+
+    _store.saveRadio();
+    applyWifiConfig();
+    char buf[128];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"mode\":\"connecting\",\"host\":\"%s\"}", c.wifi_host);
+    _server.send(200, "application/json", buf);
+}
+
+void TqiWebUi::handleWifiScan() {
+    int n = WiFi.scanComplete();
+    if (!_scan_active && n == WIFI_SCAN_FAILED) {
+        if (WiFi.getMode() == WIFI_AP) {
+            WiFi.mode(WIFI_AP_STA); // allow background scan without dropping AP clients
+        }
+        WiFi.scanNetworks(true, false);
+        _scan_active = true;
+        _server.send(202, "application/json", "{\"ok\":true,\"scanning\":true}");
+        return;
+    }
+    if (n == WIFI_SCAN_RUNNING) {
+        _scan_active = true;
+        _server.send(202, "application/json", "{\"ok\":true,\"scanning\":true}");
+        return;
+    }
+    _scan_active = false;
+    String s;
+    s.reserve(512);
+    s += "{\"ok\":true,\"scanning\":false,\"nets\":[";
+    bool first = true;
+    for (int i = 0; i < n && i < 16; ++i) {
+        String ssid = WiFi.SSID(i);
+        if (ssid.length() == 0) continue;
+        // Deduplicate strongest entry for same SSID
+        bool dup = false;
+        for (int j = 0; j < i; ++j) {
+            if (WiFi.SSID(j) == ssid && WiFi.RSSI(j) >= WiFi.RSSI(i)) { dup = true; break; }
+        }
+        if (dup) continue;
+        if (!first) s += ',';
+        first = false;
+        s += "{\"ssid\":"; appendJsonEscaped(s, ssid.c_str());
+        s += ",\"rssi\":"; s += WiFi.RSSI(i);
+        s += ",\"enc\":"; s += (WiFi.encryptionType(i) != WIFI_AUTH_OPEN) ? "true" : "false";
+        s += '}';
+    }
+    s += "]}";
+    WiFi.scanDelete();
+    if (_wifi_state == WIFI_STATE_AP || _wifi_state == WIFI_STATE_AP_FALLBACK) {
+        WiFi.mode(WIFI_AP);
+    }
+    _server.send(200, "application/json", s);
+}
+
 void TqiWebUi::handleBoot() {
     bool confirm = false;
     if (!jsonGetBool(_server.arg("plain"), "confirm", confirm) || !confirm) {
@@ -619,5 +864,77 @@ void TqiWebUi::handleFwStm8Done() {
              static_cast<unsigned long>(r.blocks),
              r.verified ? "true" : "false",
              static_cast<unsigned long>(r.elapsed_ms));
+    _server.send(200, "application/json", buf);
+}
+
+void TqiWebUi::handleFwEspUpload() {
+    HTTPUpload &up = _server.upload();
+    if (up.status == UPLOAD_FILE_START) {
+        _ota_busy     = true;
+        _ota_ok       = false;
+        _ota_magic_ok = false;
+        _ota_bytes    = 0;
+        _ota_err      = "";
+        // Enforce No Pulses failsafe while writing OTA flash partition
+        _crsf.end();
+
+        String fn = up.filename;
+        fn.toLowerCase();
+        if (!fn.endsWith(".bin")) {
+            _ota_err = "Expected ESP32-C3 .bin image";
+            return;
+        }
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+            _ota_err = "Update.begin failed (not enough OTA space)";
+            return;
+        }
+        _ota_ok = true;
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+        if (!_ota_ok) return;
+        if (!_ota_magic_ok && up.currentSize > 0) {
+            // Sanity check ESP32-C3 app image header byte (0xE9)
+            if (up.buf[0] != 0xE9) {
+                Update.abort();
+                _ota_ok = false;
+                _ota_err = "Invalid ESP32 image (missing 0xE9 magic)";
+                return;
+            }
+            _ota_magic_ok = true;
+        }
+        size_t w = Update.write(up.buf, up.currentSize);
+        if (w != up.currentSize) {
+            Update.abort();
+            _ota_ok = false;
+            _ota_err = "Flash write failed";
+            return;
+        }
+        _ota_bytes += w;
+    } else if (up.status == UPLOAD_FILE_END) {
+        if (!_ota_ok) return;
+        if (_ota_bytes < 4096 || !Update.end(true)) {
+            Update.abort();
+            _ota_ok = false;
+            _ota_err = "Update verify/finalize failed";
+        }
+    } else if (up.status == UPLOAD_FILE_ABORTED) {
+        if (Update.isRunning()) Update.abort();
+        _ota_ok   = false;
+        _ota_busy = false;
+        _ota_err  = "Upload aborted";
+    }
+}
+
+void TqiWebUi::handleFwEspDone() {
+    _ota_busy = false;
+    if (!_ota_ok || _ota_bytes == 0) {
+        if (Update.isRunning()) Update.abort();
+        return sendJsonErr(400, (_ota_err && _ota_err[0]) ? _ota_err : "OTA update failed");
+    }
+    _reboot_pending = true;
+    _reboot_at_ms   = millis() + OTA_REBOOT_DELAY_MS;
+    char buf[128];
+    snprintf(buf, sizeof(buf),
+             "{\"ok\":true,\"bytes\":%lu,\"reboot\":true}",
+             static_cast<unsigned long>(_ota_bytes));
     _server.send(200, "application/json", buf);
 }

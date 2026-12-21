@@ -11,6 +11,10 @@ static constexpr uint8_t  NUM_OUTPUT_CH  = 16;
 static constexpr uint8_t  NUM_ANALOG_IN  = 4;
 static constexpr uint8_t  MODEL_NAME_LEN = 20;
 static constexpr uint8_t  MIX_NAME_LEN   = 12;
+static constexpr uint8_t  WIFI_SSID_LEN  = 33;
+static constexpr uint8_t  WIFI_PASS_LEN  = 65;
+static constexpr uint8_t  WIFI_HOST_LEN  = 24;
+static constexpr const char *TQI_ESP_FW_VERSION = "1.1.0";
 
 enum MixSrc : uint8_t {
     SRC_NONE   = 0,
@@ -102,6 +106,9 @@ struct RadioConfig {
     uint8_t     version;
     uint8_t     active_model;
     uint8_t     wifi_tx_power_quarter_dbm; // 34=8.5dBm .. 78=19.5dBm
+    char        wifi_ssid[WIFI_SSID_LEN];  // Home Wi-Fi SSID (empty = AP only)
+    char        wifi_pass[WIFI_PASS_LEN];  // Home Wi-Fi password
+    char        wifi_host[WIFI_HOST_LEN];  // mDNS hostname (default "tqi")
     InputCal    cal[NUM_ANALOG_IN];
     ThrottleCal thr_cal;
     ModelConfig models[MAX_MODELS];

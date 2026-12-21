@@ -88,6 +88,8 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
 .expobox{display:flex;justify-content:center;margin-top:8px}
 .chlim{display:grid;grid-template-columns:46px 1fr 1fr 1fr 56px;gap:6px;align-items:center;margin:5px 0;font-size:12px}
 .notice{font-size:12px;color:#fde68a;background:#291d0b;border:1px solid #b45309;border-radius:8px;padding:8px 10px;margin-top:8px}
+.progwrap{height:10px;background:#0b1120;border:1px solid var(--line);border-radius:99px;overflow:hidden;margin-top:8px;display:none}
+.progbar{height:100%;width:0;background:linear-gradient(90deg,#0284c7,#10b981);transition:width .1s linear}
 </style>
 </head>
 <body>
@@ -253,16 +255,21 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
     </div>
   </section>
 
-  <!-- FIRMWARE TAB (new placeholder!) -->
+  <!-- FIRMWARE TAB -->
   <section id="tab-fw">
-    <h2>Firmware Updates (Coming Soon)</h2>
+    <h2>Firmware Updates <span id="fwEspPill" class="pill acc">ESP v1.1.0</span></h2>
     <div class="card">
-      <div style="font-weight:700">ESP32-C3 SuperMini (OTA)</div>
-      <div style="font-size:12px;color:var(--sub);margin:4px 0 10px">Upload compiled <code>firmware.bin</code> over Wi-Fi to update the WebUI, Mixer, and companion MCU.</div>
-      <div class="row">
-        <input type="file" accept=".bin" disabled style="max-width:280px">
-        <button disabled>Upload ESP32-C3 (Planned)</button>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div style="font-weight:700">ESP32-C3 SuperMini (Wi-Fi OTA)</div>
+        <span id="fwWifiPill" class="pill">AP</span>
       </div>
+      <div style="font-size:12px;color:var(--sub);margin:4px 0 10px">Upload compiled <code>firmware.bin</code> over Wi-Fi to update the WebUI, Mixer, and companion MCU. LittleFS config (models, cal, Home Wi-Fi) is preserved; RF is suppressed while flashing.</div>
+      <div class="row">
+        <input id="espFile" type="file" accept=".bin" style="max-width:280px">
+        <button id="espFlashBtn" class="pri" onclick="flashEsp()">Upload &amp; Update OTA</button>
+      </div>
+      <div id="espProgWrap" class="progwrap"><div id="espProgBar" class="progbar"></div></div>
+      <div id="espOut" class="notice" style="display:none"></div>
     </div>
     <div class="card">
       <div style="font-weight:700">STM8S207 Controller (SWIM)</div>
@@ -297,10 +304,40 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
     </div>
 
     <div class="card">
-      <b>Wi-Fi & Firmware Maintenance</b>
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <b>Home Wi-Fi (STA with AP Fallback)</b>
+        <span id="wifiStatePill" class="pill">AP</span>
+      </div>
+      <div style="font-size:12px;color:var(--sub);margin-bottom:10px">
+        Just like ExpressLRS: if a Home Wi-Fi network is set, the radio joins it as a client (<code>http://tqi.local/</code>). If unreachable after 15 s, it automatically falls back to AP <code>TQi-Config</code> (<code>10.0.0.1</code>).
+      </div>
+      <div class="mform">
+        <div>
+          <label>Home Wi-Fi SSID</label>
+          <input id="wifiSsid" maxlength="32" placeholder="Leave blank for AP only" style="width:100%">
+        </div>
+        <div>
+          <label>Password</label>
+          <input id="wifiPass" type="password" maxlength="64" placeholder="Wi-Fi password" style="width:100%">
+        </div>
+        <div>
+          <label>mDNS Hostname</label>
+          <input id="wifiHost" maxlength="23" value="tqi" placeholder="tqi" style="width:100%">
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="pri" onclick="saveWifiSta()">Save &amp; Connect</button>
+        <button onclick="scanWifi()">Scan Networks</button>
+        <button class="bad" onclick="forgetWifi()">Forget (AP Only)</button>
+        <select id="wifiScanSel" style="display:none;max-width:240px" onchange="pickScannedWifi()"></select>
+      </div>
+    </div>
+
+    <div class="card">
+      <b>Wi-Fi Radio &amp; Firmware Maintenance</b>
       <div class="mform" style="margin-top:10px">
         <div>
-          <label>AP TX Power</label>
+          <label>TX Power</label>
           <select id="wifiPwr">
             <option value="34">8.5 dBm (lowest)</option>
             <option value="44">11.0 dBm</option>
@@ -414,6 +451,10 @@ async function loadConfig(){
   const r = await fetch('/api/config');
   CFG = await r.json();
   document.getElementById('wifiPwr').value = String(CFG.wifi_pwr);
+  document.getElementById('wifiSsid').value = CFG.wifi_ssid || '';
+  document.getElementById('wifiHost').value = CFG.wifi_host || 'tqi';
+  document.getElementById('wifiPass').value = '';
+  document.getElementById('wifiPass').placeholder = CFG.wifi_pass_set ? '(saved — leave blank to keep)' : 'Wi-Fi password';
   renderModels();
   renderMixList();
   renderChLimits();
@@ -672,6 +713,114 @@ function delMix(){
   post('/api/mix/del',{idx:editIdx});
 }
 function setWifiPwr(){ post('/api/wifi/power',{qdbm:+document.getElementById('wifiPwr').value}); }
+async function saveWifiSta(){
+  const ssid = document.getElementById('wifiSsid').value.trim();
+  const pass = document.getElementById('wifiPass').value;
+  const host = document.getElementById('wifiHost').value.trim() || 'tqi';
+  if(!ssid){ toast('Enter an SSID (or click Forget)', true); return; }
+  const d = await post('/api/wifi/sta',{ssid, pass, host});
+  if(d && d.ok) toast(`Connecting to ${ssid}… (15 s -> AP fallback)`);
+}
+async function forgetWifi(){
+  if(!confirm('Forget Home Wi-Fi and switch back to AP (TQi-Config / 10.0.0.1)?')) return;
+  await post('/api/wifi/sta',{clear:true});
+}
+async function scanWifi(){
+  const sel = document.getElementById('wifiScanSel');
+  sel.style.display = 'none';
+  toast('Scanning Wi-Fi…');
+  for(let i=0;i<15;i++){
+    const r = await fetch('/api/wifi/scan',{method:'POST'});
+    const d = await r.json().catch(()=>({ok:false}));
+    if(r.status===202 || d.scanning){
+      await new Promise(res=>setTimeout(res, 500));
+      continue;
+    }
+    if(d.ok && d.nets && d.nets.length){
+      sel.replaceChildren(el('option',{value:''},`Select network (${d.nets.length})…`));
+      d.nets.forEach(n=>{
+        sel.append(el('option',{value:n.ssid},`${n.ssid} (${n.rssi} dBm${n.enc?' 🔒':''})`));
+      });
+      sel.style.display = 'inline-block';
+      toast(`Found ${d.nets.length} network(s)`);
+    } else {
+      toast('No networks found', true);
+    }
+    return;
+  }
+  toast('Scan timed out', true);
+}
+function pickScannedWifi(){
+  const sel = document.getElementById('wifiScanSel');
+  if(sel.value) document.getElementById('wifiSsid').value = sel.value;
+}
+function flashEsp(){
+  const inp = document.getElementById('espFile');
+  const btn = document.getElementById('espFlashBtn');
+  const wrap = document.getElementById('espProgWrap');
+  const bar = document.getElementById('espProgBar');
+  const box = document.getElementById('espOut');
+  if(!inp.files || !inp.files.length){ toast('Pick an ESP32-C3 firmware.bin first', true); return; }
+  const f = inp.files[0];
+  if(!f.name.toLowerCase().endsWith('.bin')){ toast('File must end with .bin', true); return; }
+  if(!confirm(`Update ESP32-C3 OTA with ${f.name} (${Math.round(f.size/1024)} KB)? Device will reboot.`)) return;
+
+  btn.disabled = true;
+  wrap.style.display = 'block';
+  bar.style.width = '0%';
+  box.style.display = 'block';
+  box.textContent = `Uploading ${f.name} (${Math.round(f.size/1024)} KB)…`;
+
+  const fd = new FormData();
+  fd.append('file', f, f.name);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/fw/esp', true);
+  xhr.upload.onprogress = (ev)=>{
+    if(ev.lengthComputable){
+      const pct = Math.round((ev.loaded * 100) / ev.total);
+      bar.style.width = pct + '%';
+      box.textContent = `Uploading ${f.name}… ${pct}%`;
+    }
+  };
+  xhr.onload = ()=>{
+    let d = {};
+    try{ d = JSON.parse(xhr.responseText); }catch(e){}
+    if(xhr.status===200 && d.ok){
+      bar.style.width = '100%';
+      box.textContent = `OTA OK (${Math.round((d.bytes||0)/1024)} KB) — rebooting, waiting to reconnect…`;
+      toast('OTA OK — rebooting…');
+      setTimeout(()=>waitForReboot(box, btn), 2000);
+    } else {
+      box.textContent = 'OTA failed: ' + (d.err || ('HTTP '+xhr.status));
+      toast('OTA failed', true);
+      btn.disabled = false;
+    }
+  };
+  xhr.onerror = ()=>{
+    box.textContent = 'OTA upload error (connection lost)';
+    toast('OTA error', true);
+    btn.disabled = false;
+  };
+  xhr.send(fd);
+}
+async function waitForReboot(box, btn){
+  for(let i=0;i<25;i++){
+    try{
+      const r = await fetch('/api/state',{cache:'no-store'});
+      if(r.ok){
+        const st = await r.json();
+        box.textContent = `Back online! ESP32-C3 FW v${st.esp_fw||'?'} (${st.wifi_ip||''})`;
+        toast('Updated & reconnected');
+        btn.disabled = false;
+        await loadConfig();
+        return;
+      }
+    }catch(e){}
+    await new Promise(res=>setTimeout(res, 1000));
+  }
+  box.textContent = 'Reboot sent — reconnect Wi-Fi and reload this page.';
+  btn.disabled = false;
+}
 function kickBoot(){
   if(confirm('Kick STM8 into UART3 ROM bootloader (stops telemetry)?') &&
      confirm('Confirm: send magic boot command now?')) post('/api/boot',{confirm:true});
@@ -794,14 +943,28 @@ function renderLive(){
     clb.textContent = STATE.crsf_link ? `LQ ${STATE.crsf_lq}% • -${STATE.crsf_rssi}dBm` : 'LQ --';
     clb.className = 'pill ' + (STATE.crsf_link ? 'acc' : '');
   }
+  const wMode = STATE.wifi_mode || 'ap';
+  const wLabel = wMode==='sta' ? `STA • ${STATE.wifi_ip} (${STATE.wifi_rssi} dBm)`
+               : wMode==='connecting' ? 'CONNECTING…'
+               : wMode==='ap_fallback' ? `AP FALLBACK • ${STATE.wifi_ip}`
+               : `AP • ${STATE.wifi_ip}`;
+  const wCls = 'pill ' + (wMode==='sta' ? 'ok' : (wMode==='ap_fallback' ? 'warn' : 'acc'));
+  const wp1 = document.getElementById('wifiStatePill');
+  const wp2 = document.getElementById('fwWifiPill');
+  const fep = document.getElementById('fwEspPill');
+  if(wp1){ wp1.textContent = wLabel; wp1.className = wCls; }
+  if(wp2){ wp2.textContent = wLabel; wp2.className = wCls; }
+  if(fep && STATE.esp_fw){ fep.textContent = `ESP v${STATE.esp_fw}`; }
+
   const ss = document.getElementById('sysStats');
   ss.replaceChildren(
     el('b',null,'Telemetry'), el('span',null,`${STATE.hz.toFixed(1)} Hz  (ok=${STATE.ok} drops=${STATE.drops} crc=${STATE.crc})`),
+    el('b',null,'ESP32-C3 FW'), el('span',null,`v${STATE.esp_fw||'?'}  •  http://${STATE.wifi_host||'tqi'}.local/`),
     el('b',null,'STM8 FW'), el('span',null,`v${STATE.fw}  OPTBL=${STATE.optbl?'ON':'OFF'}  CYRF=${STATE.cyrf?'ON':'OFF'} (SPI ${STATE.cyrf_ok?'OK':'--'})`),
     el('b',null,'LEDs'), el('span',null,`Green ${STATE.gd}% (${STATE.gon}/${STATE.goff}ms) • Red ${STATE.rd}% (${STATE.ron}/${STATE.roff}ms)`),
     el('b',null,'MCU UID'), el('span',null, STATE.uid || '(click Query Info)'),
     el('b',null,'Storage'), el('span',null, STATE.fs_ok ? `LittleFS ${Math.round((STATE.fs_used||0)/1024)} / ${Math.round((STATE.fs_total||0)/1024)} KB (survives OTA)` : 'LittleFS ERR'),
-    el('b',null,'Wi-Fi TX'), el('span',null, `${(STATE.wifi_pwr/4).toFixed(1)} dBm  •  heap ${STATE.heap} B`)
+    el('b',null,'Wi-Fi'), el('span',null, `${wLabel}  •  ${(STATE.wifi_pwr/4).toFixed(1)} dBm  •  heap ${STATE.heap} B`)
   );
 }
 

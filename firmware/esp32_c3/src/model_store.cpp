@@ -154,6 +154,10 @@ void ModelStore::resetAllDefaults() {
     _cfg.version = CFG_VERSION;
     _cfg.active_model = 0;
     _cfg.wifi_tx_power_quarter_dbm = 60; // 15.0 dBm
+    _cfg.wifi_ssid[0] = '\0';
+    _cfg.wifi_pass[0] = '\0';
+    strncpy(_cfg.wifi_host, "tqi", WIFI_HOST_LEN - 1);
+    _cfg.wifi_host[WIFI_HOST_LEN - 1] = '\0';
 
     // Hardware cal seeded from README.md measurements (all models start empty!)
     _cfg.cal[0] = {  40, 469, 1006, 8 }; // ST (PB0)
@@ -206,6 +210,13 @@ bool ModelStore::loadRadio() {
     if (getIntIn(s, "wifi_pwr", 0, end, v) && v >= 8 && v <= 78) {
         _cfg.wifi_tx_power_quarter_dbm = static_cast<uint8_t>(v);
     }
+    getStrIn(s, "wifi_ssid", 0, end, _cfg.wifi_ssid, sizeof(_cfg.wifi_ssid));
+    getStrIn(s, "wifi_pass", 0, end, _cfg.wifi_pass, sizeof(_cfg.wifi_pass));
+    if (getStrIn(s, "wifi_host", 0, end, _cfg.wifi_host, sizeof(_cfg.wifi_host)) &&
+        _cfg.wifi_host[0] == '\0') {
+        strncpy(_cfg.wifi_host, "tqi", WIFI_HOST_LEN - 1);
+        _cfg.wifi_host[WIFI_HOST_LEN - 1] = '\0';
+    }
     for (uint8_t i = 0; i < NUM_ANALOG_IN; ++i) {
         char key[8];
         snprintf(key, sizeof(key), "cal%u", i);
@@ -255,9 +266,12 @@ bool ModelStore::loadModel(uint8_t idx) {
 bool ModelStore::saveRadio() {
     if (!_fs_ok) return false;
     String s;
-    s.reserve(256);
+    s.reserve(448);
     s += "{\"v\":1,\"active\":"; s += _cfg.active_model;
     s += ",\"wifi_pwr\":"; s += _cfg.wifi_tx_power_quarter_dbm;
+    s += ",\"wifi_ssid\":"; appendJsonStr(s, _cfg.wifi_ssid);
+    s += ",\"wifi_pass\":"; appendJsonStr(s, _cfg.wifi_pass);
+    s += ",\"wifi_host\":"; appendJsonStr(s, _cfg.wifi_host);
     for (uint8_t i = 0; i < NUM_ANALOG_IN; ++i) {
         s += ",\"cal"; s += i; s += "\":[";
         s += _cfg.cal[i].min_raw; s += ',';
