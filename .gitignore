@@ -1,0 +1,26 @@
+# Cloned upstream reference repos
+third_party/
+
+# PlatformIO / ESP32 build artifacts
+firmware/esp32_c3/.pio/
+.vscode/
+
+# SDCC / STM8 build artifacts
+firmware/controller/*.asm
+firmware/controller/*.lst
+firmware/controller/*.rst
+firmware/controller/*.rel
+firmware/controller/*.sym
+firmware/controller/*.lk
+firmware/controller/*.map
+firmware/controller/*.cdb
+firmware/controller/*.adb
+firmware/controller/*.ihx
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# OS / editor clutter
+.DS_Store
+*~

@@ -1,0 +1,189 @@
+#include <Arduino.h>
+#include "tqi_uart.h"
+#include "model_store.h"
+#include "crsf_tx.h"
+#include "web_ui.h"
+
+static TqiUart      tqi(Serial1);
+static ModelStore   store;
+static CrsfTx       crsf(Serial0);
+static TqiWebUi     web(tqi, store, crsf);
+static MixerOutputs mixer_out{};
+
+static void syncCrsfFromActiveModel() {
+    const auto &m = store.activeModel();
+    if (m.used && m.module_type == MOD_ELRS_MLRS) {
+        crsf.begin(m.crsf_baud_idx, m.crsf_rate_hz, m.crsf_phase_lock != 0);
+    } else {
+        crsf.end();
+    }
+}
+
+static char     cmd_buf[64];
+static uint8_t  cmd_len = 0;
+static uint32_t last_print_ms = 0;
+static bool     print_stream = false; // off by default now that WebUI is live
+
+static void printHelp() {
+    Serial.println(F("\nCommands:"));
+    Serial.println(F("  stream on|off                 - toggle 10 Hz USB readout"));
+    Serial.println(F("  ip                            - print WebUI AP IP"));
+    Serial.println(F("  models                        - list stored models"));
+    Serial.println(F("  model <1-8>                   - switch active model"));
+    Serial.println(F("  hb on|off                     - toggle 1 Hz heartbeat to STM8"));
+    Serial.println(F("  led <0|1> <0-100> [on] [off]  - 0=Green, 1=Red, duty%, blink ms"));
+    Serial.println(F("  cyrf <0|1>                    - 0=reset/OFF, 1=enabled"));
+    Serial.println(F("  status                        - request MSG_STATUS"));
+    Serial.println(F("  info                          - request FW/OPTBL/UID"));
+    Serial.println(F("  stats                         - print UART & CRSF counters"));
+    Serial.println(F("  cal                           - push calibrated endpoints to STM8"));
+    Serial.println(F("  boot                          - kick STM8 to UART3 ROM bootloader"));
+    Serial.println(F("  help                          - show this help"));
+}
+
+static void handleConsoleLine(char *line) {
+    while (*line == ' ' || *line == '\t') line++;
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\r' || line[n - 1] == '\n')) {
+        line[--n] = '\0';
+    }
+    if (n == 0) return;
+
+    char *tok = strtok(line, " ");
+    if (!tok) return;
+
+    if (strcmp(tok, "help") == 0) {
+        printHelp();
+    } else if (strcmp(tok, "ip") == 0) {
+        Serial.printf("AP SSID: TQi-Config   URL: http://%s/\n", web.ip().toString().c_str());
+    } else if (strcmp(tok, "models") == 0) {
+        for (uint8_t i = 0; i < MAX_MODELS; ++i) {
+            Serial.printf("  %s%u: %s (%u mixes)\n",
+                          i == store.activeIndex() ? "* " : "  ",
+                          i + 1, store.cfg().models[i].name, store.cfg().models[i].mix_count);
+        }
+    } else if (strcmp(tok, "model") == 0) {
+        char *arg = strtok(nullptr, " ");
+        int idx = arg ? atoi(arg) - 1 : -1;
+        if (store.setActiveModel(static_cast<uint8_t>(idx))) {
+            store.save();
+            Serial.printf("Active model -> %d: %s\n", idx + 1, store.activeModel().name);
+        } else {
+            Serial.println(F("Usage: model <1-8>"));
+        }
+    } else if (strcmp(tok, "stream") == 0) {
+        char *arg = strtok(nullptr, " ");
+        if (arg) print_stream = (strcmp(arg, "on") == 0 || strcmp(arg, "1") == 0);
+        Serial.printf("stream=%s\n", print_stream ? "on" : "off");
+    } else if (strcmp(tok, "hb") == 0) {
+        char *arg = strtok(nullptr, " ");
+        if (arg) tqi.setHeartbeatEnabled(strcmp(arg, "on") == 0 || strcmp(arg, "1") == 0);
+        Serial.printf("hb=%s\n", tqi.heartbeatEnabled() ? "on" : "off");
+    } else if (strcmp(tok, "led") == 0) {
+        char *a0 = strtok(nullptr, " ");
+        char *a1 = strtok(nullptr, " ");
+        char *a2 = strtok(nullptr, " ");
+        char *a3 = strtok(nullptr, " ");
+        if (!a0 || !a1) {
+            Serial.println(F("Usage: led <0|1> <duty 0-100> [on_ms] [off_ms]"));
+            return;
+        }
+        tqi.setLed(atoi(a0), atoi(a1), a2 ? atoi(a2) : 0, a3 ? atoi(a3) : 0);
+    } else if (strcmp(tok, "cyrf") == 0) {
+        char *arg = strtok(nullptr, " ");
+        if (!arg) { Serial.println(F("Usage: cyrf <0|1>")); return; }
+        tqi.setCyrf(atoi(arg) != 0);
+    } else if (strcmp(tok, "status") == 0) {
+        tqi.requestStatus();
+    } else if (strcmp(tok, "info") == 0) {
+        tqi.requestInfo();
+    } else if (strcmp(tok, "stats") == 0) {
+        const auto &st = tqi.stats();
+        const auto &cs = crsf.stats();
+        Serial.printf("hz=%.1f ok=%lu drops=%lu crc=%lu fresh=%d model=%u(%s)\n",
+                      st.telem_hz, st.frames_ok, st.seq_drops, st.crc_errors,
+                      tqi.isFresh() ? 1 : 0,
+                      store.activeIndex() + 1, store.activeModel().name);
+        Serial.printf("crsf active=%d baud=%lu rate=%uHz lock=%d(off=%ldus) tx=%lu rx=%lu lq=%u rssi=-%u\n",
+                      cs.active ? 1 : 0, cs.baud, cs.eff_rate_hz,
+                      cs.sync_locked ? 1 : 0, static_cast<long>(cs.sync_offset_us),
+                      cs.tx_frames, cs.rx_frames,
+                      cs.link.valid ? cs.link.uplink_lq : 0,
+                      cs.link.valid ? cs.link.uplink_rssi_1 : 0);
+        Serial.printf("sync q=%u ok=%lu err=%lu\n",
+                      tqi.syncPending(), tqi.syncOkCount(), tqi.syncErrCount());
+    } else if (strcmp(tok, "cal") == 0) {
+        store.syncCalToStm8(tqi);
+        Serial.println(F("TX CMD_SET_CAL -> STM8 endpoints synced & throttle neutral re-armed"));
+    } else if (strcmp(tok, "boot") == 0) {
+        Serial.println(F("TX CMD_ENTER_BOOT -> STM8 resets to UART3 ROM bootloader (8E1, 0x7F, 1s window)"));
+        tqi.enterBootloader();
+    } else {
+        Serial.printf("Unknown cmd: %s (type 'help')\n", tok);
+    }
+}
+
+void setup() {
+    Serial.begin(115200);
+    delay(250);
+
+    Serial.println(F("\nTraxxas TQi ESP32-C3 (UART1 + Models + EdgeTX Mixer + WebUI)"));
+    store.begin();
+    tqi.begin();
+    store.syncToStm8(tqi);
+    syncCrsfFromActiveModel();
+    web.begin("TQi-Config", "traxxastqi");
+
+    Serial.printf("WebUI AP: TQi-Config  pass: traxxastqi  http://%s/  (TX=%.1f dBm)\n",
+                  web.ip().toString().c_str(),
+                  store.cfg().wifi_tx_power_quarter_dbm / 4.0f);
+    Serial.printf("Active slot: %u (%s, %u mixes)\n",
+                  store.activeIndex() + 1,
+                  store.activeModel().used ? store.activeModel().name : "Empty",
+                  store.activeModel().mix_count);
+    printHelp();
+}
+
+void loop() {
+    tqi.update();
+    store.evaluate(tqi.input(), tqi.isFresh(), mixer_out);
+    syncCrsfFromActiveModel();
+    crsf.update(mixer_out);
+    web.update(mixer_out);
+
+    while (Serial.available() > 0) {
+        char c = static_cast<char>(Serial.read());
+        if (c == '\n' || c == '\r') {
+            cmd_buf[cmd_len] = '\0';
+            handleConsoleLine(cmd_buf);
+            cmd_len = 0;
+        } else if (cmd_len < sizeof(cmd_buf) - 1) {
+            cmd_buf[cmd_len++] = c;
+        }
+    }
+
+    TqiAck ack;
+    if (tqi.takeAck(ack)) {
+        Serial.printf("ACK cmd=0x%02X status=0x%02X\n", ack.cmd_id, ack.status);
+    }
+    if (tqi.takeInfoUpdated()) {
+        const auto &inf = tqi.info();
+        Serial.printf("INFO fw=%u.%u optbl=%u rst_sr=0x%02X uid=",
+                      inf.fw_major, inf.fw_minor, inf.optbl, inf.rst_sr);
+        for (int i = 0; i < 12; ++i) {
+            Serial.printf("%02X%s", inf.uid[i], (i == 11) ? "\n" : " ");
+        }
+    }
+
+    uint32_t now = millis();
+    if (print_stream && (now - last_print_ms >= 100)) {
+        last_print_ms = now;
+        const auto &in = tqi.input();
+        const auto &st = tqi.stats();
+        Serial.printf("%6.1f Hz d=%lu c=%lu | ST=%4u TH=%4u | CH1=%4d CH2=%4d CH3=%4d CH4=%4d | %s\n",
+                      st.telem_hz, st.seq_drops, st.crc_errors,
+                      in.steering, in.throttle,
+                      mixer_out.ch_us[0], mixer_out.ch_us[1], mixer_out.ch_us[2], mixer_out.ch_us[3],
+                      mixer_out.failsafe ? "FAILSAFE" : (mixer_out.thr_safe ? "OK" : "THR_LOCK"));
+    }
+}

@@ -1,0 +1,105 @@
+#pragma once
+
+#include <Arduino.h>
+#include <stdint.h>
+#include "model_store.h"
+
+/* ── EdgeTX Internal Module CRSF Pinout (ESP32-C3 SuperMini) ────────────── */
+// Native USB-C CDC uses `Serial` (HWCDC), leaving `Serial0` (UART0) free.
+static constexpr int CRSF_PIN_TX = 21;  // GPIO21 (U0TXD) -> RF module RX
+static constexpr int CRSF_PIN_RX = 20;  // GPIO20 (U0RXD) <- RF module TX (telemetry)
+
+/* ── CRSF Protocol Constants (EdgeTX Handset -> Module) ─────────────────── */
+namespace CrsfProto {
+    static constexpr uint8_t SYNC_MODULE      = 0xEE; // EdgeTX handset-to-module address
+    static constexpr uint8_t SYNC_FC          = 0xC8; // Standard FC / telemetry sync
+    static constexpr uint8_t SYNC_HANDSET     = 0xEA; // Telemetry addressed to handset
+
+    static constexpr uint8_t TYPE_LINK_STATS  = 0x14;
+    static constexpr uint8_t TYPE_RC_CHANNELS = 0x16;
+    static constexpr uint8_t TYPE_RADIO_ID    = 0x3A;
+    static constexpr uint8_t SUBCMD_TIMING    = 0x10; // OPENTX_SYNC / CRSFShot
+
+    static constexpr uint8_t RC_FRAME_LEN     = 26;   // [0xEE, 24, 0x16, 22B payload, CRC8]
+    static constexpr uint8_t RC_PAYLOAD_LEN   = 22;   // 16 x 11-bit channels LSB-first
+    static constexpr uint8_t MAX_FRAME_LEN    = 64;
+
+    static constexpr uint16_t CH_MIN          = 172;  // -100% (988 us equivalent)
+    static constexpr uint16_t CH_MID          = 992;  //    0% (1500 us equivalent)
+    static constexpr uint16_t CH_MAX          = 1811; // +100% (2012 us equivalent)
+}
+
+/* ── Configurable baud rate presets (EdgeTX spec) ───────────────────────── */
+enum CrsfBaudIdx : uint8_t {
+    CRSF_BAUD_115200 = 0,
+    CRSF_BAUD_400000 = 1,
+    CRSF_BAUD_921600 = 2,
+};
+
+struct CrsfLinkStats {
+    bool     valid          = false;
+    uint8_t  uplink_rssi_1  = 0;  // -dBm (e.g. 60 -> -60 dBm)
+    uint8_t  uplink_rssi_2  = 0;
+    uint8_t  uplink_lq      = 0;  // 0..100 %
+    int8_t   uplink_snr     = 0;  // dB
+    uint8_t  active_antenna = 0;
+    uint8_t  rf_mode        = 0;
+    uint8_t  tx_power       = 0;
+    uint8_t  downlink_rssi  = 0;
+    uint8_t  downlink_lq    = 0;
+    int8_t   downlink_snr   = 0;
+    uint32_t last_rx_ms     = 0;
+};
+
+struct CrsfStats {
+    bool          active           = false;
+    bool          phase_lock_en    = true;
+    bool          sync_locked      = false;
+    bool          tx_suppressed    = false;
+    uint32_t      baud             = 400000;
+    uint16_t      req_rate_hz      = 250;
+    uint16_t      eff_rate_hz      = 250;
+    uint32_t      sync_interval_us = 0;
+    int32_t       sync_offset_us   = 0;
+    uint32_t      tx_frames        = 0;
+    uint32_t      rx_frames        = 0;
+    uint32_t      rx_crc_errors    = 0;
+    CrsfLinkStats link;
+};
+
+class CrsfTx {
+public:
+    explicit CrsfTx(HardwareSerial &serial = Serial0);
+
+    static uint32_t baudFromIndex(uint8_t idx);
+    static uint16_t maxRateForBaud(uint32_t baud);
+    static uint8_t  crc8DvbS2(const uint8_t *data, size_t len);
+    static uint16_t normToCrsf(int16_t norm);
+    static void     packChannels(const uint16_t ch[16], uint8_t out22[22]);
+
+    void begin(uint8_t baud_idx, uint16_t rate_hz, bool phase_lock = true,
+               int rx_pin = CRSF_PIN_RX, int tx_pin = CRSF_PIN_TX);
+    void end();
+
+    void update(const MixerOutputs &out);
+
+    bool isActive() const { return _stats.active; }
+    const CrsfStats &stats() const { return _stats; }
+
+private:
+    void sendRcFrame(const MixerOutputs &out);
+    void pollRx();
+    void handleRxFrame(const uint8_t *frame, uint8_t len);
+
+    HardwareSerial &_serial;
+    CrsfStats       _stats;
+
+    uint32_t _period_us     = 4000;
+    uint32_t _next_tx_us    = 0;
+    uint32_t _last_sync_ms  = 0;
+    int32_t  _pending_adj_us = 0;
+
+    uint8_t  _rx_buf[CrsfProto::MAX_FRAME_LEN] = {0};
+    uint8_t  _rx_pos = 0;
+    uint8_t  _rx_exp = 0;
+};
