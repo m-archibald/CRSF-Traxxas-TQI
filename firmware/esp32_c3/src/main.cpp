@@ -125,6 +125,45 @@ static void handleConsoleLine(char *line) {
         if (sub && strcmp(sub, "reset") == 0) {
             swim.hardwareReset(10);
             Serial.println(F("SWIM: NRST pulsed (GPIO3), pins back to Hi-Z"));
+        } else if (sub && strcmp(sub, "live") == 0) {
+            char *a_arg = strtok(nullptr, " ");
+            char *l_arg = strtok(nullptr, " ");
+            uint32_t addr = a_arg ? strtoul(a_arg, nullptr, 16) : 0x500F;
+            size_t len = l_arg ? static_cast<size_t>(atoi(l_arg)) : 20;
+            if (len > 32) len = 32;
+            uint8_t dm[10];
+            uint8_t blk[32];
+            const bool prev_hb = tqi.heartbeatEnabled();
+            tqi.setHeartbeatEnabled(false);
+            bool ok = swim.dumpLive(addr, blk, len, dm);
+            tqi.setHeartbeatEnabled(prev_hb);
+            if (!ok) {
+                Serial.println(F("SWIM live FAIL"));
+            } else {
+                Serial.print(F("DM 7F90:"));
+                for (int i = 0; i < 10; ++i) Serial.printf(" %02X", dm[i]);
+                Serial.printf(" | 0x%04lX:", static_cast<unsigned long>(addr));
+                for (size_t i = 0; i < len; ++i) Serial.printf(" %02X", blk[i]);
+                Serial.println();
+            }
+        } else if (sub && strcmp(sub, "dump") == 0) {
+            char *a_arg = strtok(nullptr, " ");
+            char *l_arg = strtok(nullptr, " ");
+            uint32_t addr = a_arg ? strtoul(a_arg, nullptr, 16) : 0x8000;
+            size_t len = l_arg ? static_cast<size_t>(atoi(l_arg)) : 16;
+            if (len > 64) len = 64;
+            uint8_t buf[64];
+            const bool prev_hb = tqi.heartbeatEnabled();
+            tqi.setHeartbeatEnabled(false);
+            bool ok = swim.dumpAddr(addr, buf, len);
+            tqi.setHeartbeatEnabled(prev_hb);
+            if (!ok) {
+                Serial.println(F("SWIM dump FAIL"));
+            } else {
+                Serial.printf("MEM 0x%04lX:", static_cast<unsigned long>(addr));
+                for (size_t i = 0; i < len; ++i) Serial.printf(" %02X", buf[i]);
+                Serial.println();
+            }
         } else if (sub && strcmp(sub, "flash") == 0) {
             char *sz_arg = strtok(nullptr, " ");
             long expected = sz_arg ? atol(sz_arg) : 0;

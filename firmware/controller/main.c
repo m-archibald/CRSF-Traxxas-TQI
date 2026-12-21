@@ -79,6 +79,8 @@
 #define BOOT_MAGIC_3       0xA5
 
 #define MAX_RX_PAYLOAD     40
+#define RX_RING_SIZE       64
+#define RX_RING_MASK       (RX_RING_SIZE - 1)
 #define TELEM_PAYLOAD_LEN  7
 #define TELEM_FRAME_LEN    (4 + TELEM_PAYLOAD_LEN + 1) /* 12 bytes */
 
@@ -202,6 +204,11 @@ typedef enum {
     RX_CRC
 } rx_state_t;
 
+static volatile uint8_t g_rx_ring[RX_RING_SIZE];
+static volatile uint8_t g_rx_head = 0;
+static uint8_t          g_rx_tail = 0;
+static volatile uint8_t g_rx_err_flag = 0;
+
 static rx_state_t g_rx_state = RX_SYNC1;
 static uint8_t    g_rx_id = 0;
 static uint8_t    g_rx_len = 0;
@@ -321,11 +328,11 @@ static void hw_init(void) {
     PG_ODR |= 0x02;
     PG_DDR &= (uint8_t)~0x02;
 
-    /* UART3: 8N1, write BRR2 BEFORE BRR1 */
+    /* UART3: 8N1, write BRR2 BEFORE BRR1; RX interrupt prevents overrun @ 1 Mbit/s */
     UART3_CR1  = 0x00;
     UART3_BRR2 = UART3_BRR2_VAL;
     UART3_BRR1 = UART3_BRR1_VAL;
-    UART3_CR2  = UART3_CR2_TEN | UART3_CR2_REN;
+    UART3_CR2  = UART3_CR2_TEN | UART3_CR2_REN | UART3_CR2_RIEN;
 
     /* TIM4: 16 MHz / 128 = 125 kHz; ARR = 124 -> 1.000 ms tick */
     TIM4_PSCR = 0x07;
@@ -381,79 +388,95 @@ static void debounce_update(debounce_t *db, uint8_t raw) {
     }
 }
 
-/* ── Non-blocking UART3 RX state machine ────────────────────────────────── */
-static void uart3_poll_rx(void) {
-    uint8_t sr, b, i;
-    sr = UART3_SR;
-    if (!(sr & (UART3_SR_RXNE | UART3_SR_OR | UART3_SR_FE))) {
-        return;
-    }
-    b = UART3_DR;
+/* ── UART3 RX ISR (IRQ 21 on STM8S207) -> 64 B lock-free ring buffer ────── */
+void uart3_rx_isr(void) __interrupt(21) {
+    uint8_t sr = UART3_SR;
+    uint8_t b  = UART3_DR;
+    uint8_t next;
     if (sr & (UART3_SR_OR | UART3_SR_FE)) {
-        g_rx_state = RX_SYNC1;
+        g_rx_err_flag = 1;
         return;
     }
+    if (sr & UART3_SR_RXNE) {
+        next = (uint8_t)((g_rx_head + 1) & RX_RING_MASK);
+        if (next != g_rx_tail) {
+            g_rx_ring[g_rx_head] = b;
+            g_rx_head = next;
+        }
+    }
+}
 
-    switch (g_rx_state) {
-        case RX_SYNC1:
-            if (b == SYNC1) {
-                g_rx_state = RX_SYNC2;
-            }
-            break;
+/* ── Non-blocking UART3 RX state machine (drains ISR ring buffer) ───────── */
+static void uart3_poll_rx(void) {
+    uint8_t b, i;
+    if (g_rx_err_flag) {
+        g_rx_err_flag = 0;
+        g_rx_state = RX_SYNC1;
+    }
+    while (g_rx_tail != g_rx_head && !g_cmd_pending) {
+        b = g_rx_ring[g_rx_tail];
+        g_rx_tail = (uint8_t)((g_rx_tail + 1) & RX_RING_MASK);
 
-        case RX_SYNC2:
-            if (b == SYNC2) {
-                g_rx_state = RX_MSG_ID;
-            } else if (b != SYNC1) {
-                g_rx_state = RX_SYNC1;
-            }
-            break;
-
-        case RX_MSG_ID:
-            g_rx_id = b;
-            g_rx_crc = crc8_step(0, b);
-            g_rx_state = RX_LEN;
-            break;
-
-        case RX_LEN:
-            g_rx_len = b;
-            g_rx_crc = crc8_step(g_rx_crc, b);
-            g_rx_idx = 0;
-            if (g_rx_len > MAX_RX_PAYLOAD) {
-                g_rx_state = RX_SYNC1;
-            } else if (g_rx_len == 0) {
-                g_rx_state = RX_CRC;
-            } else {
-                g_rx_state = RX_PAYLOAD;
-            }
-            break;
-
-        case RX_PAYLOAD:
-            g_rx_buf[g_rx_idx++] = b;
-            g_rx_crc = crc8_step(g_rx_crc, b);
-            if (g_rx_idx >= g_rx_len) {
-                g_rx_state = RX_CRC;
-            }
-            break;
-
-        case RX_CRC:
-            g_rx_state = RX_SYNC1;
-            if (b == g_rx_crc && !g_cmd_pending) {
-                g_cmd_id = g_rx_id;
-                g_cmd_len = g_rx_len;
-                for (i = 0; i < g_rx_len; i++) {
-                    g_cmd_buf[i] = g_rx_buf[i];
+        switch (g_rx_state) {
+            case RX_SYNC1:
+                if (b == SYNC1) {
+                    g_rx_state = RX_SYNC2;
                 }
-                g_cmd_pending = 1;
-            }
-            break;
+                break;
+
+            case RX_SYNC2:
+                if (b == SYNC2) {
+                    g_rx_state = RX_MSG_ID;
+                } else if (b != SYNC1) {
+                    g_rx_state = RX_SYNC1;
+                }
+                break;
+
+            case RX_MSG_ID:
+                g_rx_id = b;
+                g_rx_crc = crc8_step(0, b);
+                g_rx_state = RX_LEN;
+                break;
+
+            case RX_LEN:
+                g_rx_len = b;
+                g_rx_crc = crc8_step(g_rx_crc, b);
+                g_rx_idx = 0;
+                if (g_rx_len > MAX_RX_PAYLOAD) {
+                    g_rx_state = RX_SYNC1;
+                } else if (g_rx_len == 0) {
+                    g_rx_state = RX_CRC;
+                } else {
+                    g_rx_state = RX_PAYLOAD;
+                }
+                break;
+
+            case RX_PAYLOAD:
+                g_rx_buf[g_rx_idx++] = b;
+                g_rx_crc = crc8_step(g_rx_crc, b);
+                if (g_rx_idx >= g_rx_len) {
+                    g_rx_state = RX_CRC;
+                }
+                break;
+
+            case RX_CRC:
+                g_rx_state = RX_SYNC1;
+                if (b == g_rx_crc) {
+                    g_cmd_id = g_rx_id;
+                    g_cmd_len = g_rx_len;
+                    for (i = 0; i < g_rx_len; i++) {
+                        g_cmd_buf[i] = g_rx_buf[i];
+                    }
+                    g_cmd_pending = 1;
+                }
+                break;
+        }
     }
 }
 
 /* ── UART3 TX helpers (called strictly between telemetry frames) ────────── */
 static void uart3_putc(uint8_t b) {
     while (!(UART3_SR & UART3_SR_TXE)) {
-        uart3_poll_rx();
     }
     UART3_DR = b;
 }
@@ -546,6 +569,7 @@ static void enable_optbl_if_needed(void) {
 
 static void enter_rom_bootloader(void) {
     /* Solid amber cue while entering bootloader */
+    __asm__("sim");
     drive_green_led(1);
     drive_red_led(1);
     drive_cyrf_pin(0);
@@ -786,7 +810,6 @@ static void send_and_sample_pipelined(void) {
 
     for (i = 0; i < TELEM_FRAME_LEN; i++) {
         while (!(UART3_SR & UART3_SR_TXE)) {
-            uart3_poll_rx();
         }
         UART3_DR = g_tx_buf[i];
 
@@ -983,6 +1006,7 @@ void main(void) {
 
     hw_init();
     traxxas_rf_init();
+    __asm__("rim");
 
     g_db_rocker.state = (PB_IDR & 0x40) ? 0 : 1;
     g_db_menu.state   = (PA_IDR & 0x40) ? 0 : 1;
@@ -1025,6 +1049,7 @@ void main(void) {
             tick_1ms();
         }
 
+        uart3_poll_rx();
         if (g_cmd_pending) {
             g_cmd_pending = 0;
             handle_command(g_cmd_id, g_cmd_buf, g_cmd_len);

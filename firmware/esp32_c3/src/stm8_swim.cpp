@@ -244,12 +244,14 @@ bool IRAM_ATTR Stm8Swim::rxDataByte(uint8_t &b) {
     return ok;
 }
 
-bool Stm8Swim::enterSwim(uint32_t &sync_cyc_out) {
+bool Stm8Swim::enterSwim(uint32_t &sync_cyc_out, bool with_reset) {
     pinMode(PIN_SWIM, INPUT_PULLUP);
     pinMode(PIN_NRST, INPUT);
     swimRelease();
-    nrstDriveLow();
-    delay(10);
+    if (with_reset) {
+        nrstDriveLow();
+        delay(10);
+    }
 
     const uint32_t cpu_mhz = getCpuFrequencyMhz();
     const uint32_t cyc_per_us = cpu_mhz ? cpu_mhz : 160;
@@ -327,8 +329,10 @@ bool Stm8Swim::enterSwim(uint32_t &sync_cyc_out) {
     sync_cyc_out = sync_cyc;
 
     delayMicroseconds(500);
-    nrstRelease();
-    delay(3);
+    if (with_reset) {
+        nrstRelease();
+        delay(3);
+    }
     return true;
 }
 
@@ -420,6 +424,31 @@ bool Stm8Swim::connectAndStall(uint32_t &sync_cyc_out) {
     return false;
 }
 
+void Stm8Swim::exitSwimAndReset(uint32_t hold_ms, bool do_reset) {
+    // STM8S207 DM_CSR2.STALL (0x08) persists across NRST while SWIM is active.
+    // On probe/dump we simply clear STALL & SWIM_DM to resume. On flash we pulse
+    // NRST (or SRST), then hot-attach without reset to clear STALL & SWIM_DM.
+    const bool clr1 = writeByte(REG_DM_CSR2, 0x00);
+    delayMicroseconds(100);
+    const bool clr2 = writeByte(REG_SWIM_CSR, 0x80);
+    (void)clr1;
+    (void)clr2;
+    releasePins();
+    if (do_reset) {
+        hardwareReset(hold_ms);
+        delay(5);
+        uint32_t sync_cyc = 0;
+        if (enterSwim(sync_cyc, false)) {
+            writeByte(REG_SWIM_CSR, 0xA0);
+            delayMicroseconds(100);
+            writeByte(REG_DM_CSR2, 0x00);
+            delayMicroseconds(100);
+            writeByte(REG_SWIM_CSR, 0x80);
+        }
+        releasePins();
+    }
+}
+
 SwimProbeInfo Stm8Swim::probe() {
     SwimProbeInfo info;
     uint32_t sync_cyc = 0;
@@ -446,8 +475,7 @@ SwimProbeInfo Stm8Swim::probe() {
         if (!readByte(REG_UID + i, info.uid[i])) { ok = false; fail_step = 6 + i; }
     }
 
-    releasePins();
-    hardwareReset(5);
+    exitSwimAndReset(5, false);
 
     if (!ok) {
         Serial.printf("[SWIM dbg] sync=%luns CSR=0x%02X DM=0x%02X ROP=0x%02X BL=0x%02X/0x%02X step=%d stage=%u bit=%u low=%lu lows:",
@@ -466,6 +494,44 @@ SwimProbeInfo Stm8Swim::probe() {
     }
     info.ok = true;
     return info;
+}
+
+bool Stm8Swim::dumpAddr(uint32_t addr, uint8_t *buf, size_t len) {
+    uint32_t sync_cyc = 0;
+    if (!connectAndStall(sync_cyc)) {
+        releasePins();
+        return false;
+    }
+    bool ok = true;
+    for (size_t i = 0; i < len && ok; ++i) {
+        ok = readByte(addr + i, buf[i]);
+    }
+    exitSwimAndReset(5, false);
+    return ok;
+}
+
+bool Stm8Swim::dumpLive(uint32_t addr, uint8_t *buf, size_t len, uint8_t dm_regs[10]) {
+    uint32_t sync_cyc = 0;
+    if (!enterSwim(sync_cyc, false)) {
+        releasePins();
+        return false;
+    }
+    bool ok = writeByte(REG_SWIM_CSR, 0xA0);
+    delayMicroseconds(100);
+    if (ok) ok = writeByte(REG_DM_CSR2, 0x08);
+    for (int i = 0; i < 10 && ok; ++i) {
+        ok = readByte(0x007F90 + i, dm_regs[i]);
+    }
+    for (size_t i = 0; i < len && ok; ++i) {
+        ok = readByte(addr + i, buf[i]);
+    }
+    if (ok) {
+        writeByte(REG_DM_CSR2, 0x00); // resume without reset!
+        delayMicroseconds(50);
+        writeByte(REG_SWIM_CSR, 0x80);
+    }
+    releasePins();
+    return ok;
 }
 
 bool Stm8Swim::flashUnlock() {
@@ -688,8 +754,7 @@ SwimFlashResult Stm8Swim::flashFile(const char *path, bool is_hex) {
     }
 
     free(img);
-    releasePins();
-    hardwareReset(10);
+    exitSwimAndReset(10, true);
 
     res.ok         = ok;
     res.bytes      = blk_end - blk_start;

@@ -46,6 +46,12 @@ public:
     // Connect over SWIM, stall CPU, read ID/ROP/OPTBL/UID, then release
     SwimProbeInfo probe();
 
+    // Connect over SWIM, stall CPU, read arbitrary address, release & reset
+    bool dumpAddr(uint32_t addr, uint8_t *buf, size_t len);
+
+    // Hot-attach WITHOUT resetting target (reads live running regs + PC)
+    bool dumpLive(uint32_t addr, uint8_t *buf, size_t len, uint8_t dm_regs[10]);
+
     // Raw memory read via ROTF (up to arbitrary length, chunked <=255 B)
     bool readMem(uint32_t addr, uint8_t *buf, size_t len);
 
@@ -58,8 +64,9 @@ public:
                                   uint32_t &min_off, uint32_t &max_off);
 
 private:
-    bool enterSwim(uint32_t &sync_cyc_out);
+    bool enterSwim(uint32_t &sync_cyc_out, bool with_reset = true);
     bool connectAndStall(uint32_t &sync_cyc_out);
+    void exitSwimAndReset(uint32_t hold_ms = 10, bool do_reset = true);
     bool writeMem(uint32_t addr, const uint8_t *buf, size_t len);
     bool writeByte(uint32_t addr, uint8_t val);
     bool readByte(uint32_t addr, uint8_t &val);

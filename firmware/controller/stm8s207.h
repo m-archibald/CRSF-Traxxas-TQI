@@ -107,8 +107,9 @@
 #define UART3_SR_OR   0x08
 #define UART3_SR_FE   0x02
 
-#define UART3_CR2_TEN 0x08
-#define UART3_CR2_REN 0x04
+#define UART3_CR2_RIEN 0x20
+#define UART3_CR2_TEN  0x08
+#define UART3_CR2_REN  0x04
 
 /* TIM4 (8-bit basic timer) */
 #define TIM4_CR1    REG8(0x5340)
