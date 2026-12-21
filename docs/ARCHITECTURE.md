@@ -24,6 +24,23 @@ Trade-offs captured during reverse engineering for converting the Traxxas TQi (`
 - **RF quietness:** Hold **`PD2` (`CYRF6936 RST`) HIGH** in ELRS-only firmware so the stock 2.4 GHz radio stays off and quiet next to the ELRS antenna.
 - **RF burst decoupling:** Add `100–470 µF` electrolytic + `100 nF` ceramic near the ELRS 2S input; keep buck inductor/switching leads away from the steering/throttle pot wires.
 
+## ESP32-C3 SuperMini Pin Map (Final)
+| ESP32-C3 Pin | Connected To | Notes |
+| --- | --- | --- |
+| `GPIO1` | STM8 `TX3` (`PD5`, Header Pin 2) | `UART1` RX (`1,000,000` baud `8N1`, quiet on boot) |
+| `GPIO10` | STM8 `RX3` (`PD6`, Header Pin 3) | `UART1` TX (non-strapping, quiet on boot) |
+| `GPIO21` | ELRS / mLRS RX | `UART0` TX (CRSF `115200`/`400k`/`921.6k`; brief `115200` ROM banner ignored by CRSF CRC) |
+| `GPIO20` | ELRS / mLRS TX | `UART0` RX (CRSF telemetry + `0x3A/0x10` phase lock) |
+| `GPIO7` | `MPU-6050` `INT` | Data-ready interrupt (future IMU driver) |
+| `GPIO6` | I²C `SDA` | `0.96"` OLED (`0x3C`) + `MPU-6050` (`0x68`, onboard `2.2 kΩ` pull-ups) |
+| `GPIO5` | I²C `SCL` | Shared I²C bus clock |
+| `GPIO4` | STM8 `SWIM` (`PD1`, Header Pin 5) | Kept `INPUT` / Hi-Z until SWIM flasher is implemented |
+| `GPIO3` | STM8 `NRST` (Header Pin 6) | Kept `INPUT` / Hi-Z until SWIM flasher is implemented |
+| `GPIO0` | Spare (`ADC1_CH0`) | Reserved for optional 2S LiPo voltage divider |
+| `GPIO2` | Unused | Strapping pin (leave free so boot is never pulled LOW) |
+| `GPIO8` / `GPIO9` | Onboard LED / `BOOT` | Strapping pins (leave free) |
+| `USB-C` | Debug / CLI | Native USB Serial/JTAG (`HWCDC`) |
+
 ## Option 1: `STM8S207` as Dumb Scanner → UART → RP2040 (Pico / RP2040-Zero)
 - `STM8S207` does one small job (~200 lines of C): oversample `AIN0–AIN3` (4×–16×), debounce `PA6`/`PB6`/`PB7`, drive `PD7`/`PG1` LEDs, hold `PD2` HIGH, and stream a small binary frame (header + seq + pots + switches + CRC-8) over `UART3` `TX3` (`PD5`) at `250–500 Hz` (e.g., `230400` baud ≈ `0.4 ms` per 10-byte frame).
 - **RP2040** handles: OLED/LCD screen, mixing, expo, dual-rate, trims/sub-trims, model memory, battery alarm, **USB** (UF2 drag-and-drop updates, config UI, **USB HID joystick** for RC sims), failsafe, and **CRSF** output.
