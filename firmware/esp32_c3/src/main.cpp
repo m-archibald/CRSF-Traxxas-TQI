@@ -206,10 +206,19 @@ static void handleConsoleLine(char *line) {
             Serial.println(F("Usage: wifi [set <ssid> [pass] | clear]"));
         }
     } else if (strcmp(tok, "models") == 0) {
+        char *sub = strtok(nullptr, " ");
+        if (sub && strcmp(sub, "seed") == 0) {
+            store.seedDefaultModels();
+            store.save();
+            store.syncToStm8(tqi);
+            Serial.println(F("Seeded default models: 1=Traxxas TQ2, 2=ELRS RC Car, 3=ELRS Quad"));
+        }
         for (uint8_t i = 0; i < MAX_MODELS; ++i) {
-            Serial.printf("  %s%u: %s (%u mixes)\n",
+            const auto &m = store.cfg().models[i];
+            const char *mod = !m.used ? "EMPTY" : (m.module_type == 1 ? "CYRF" : (m.module_type == 2 ? "ELRS" : "OFF"));
+            Serial.printf("  %s%u: %-14s [%s] (%u mixes)\n",
                           i == store.activeIndex() ? "* " : "  ",
-                          i + 1, store.cfg().models[i].name, store.cfg().models[i].mix_count);
+                          i + 1, m.used ? m.name : "(Empty)", mod, m.mix_count);
         }
     } else if (strcmp(tok, "model") == 0) {
         char *arg = strtok(nullptr, " ");

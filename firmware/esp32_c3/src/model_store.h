@@ -142,6 +142,7 @@ public:
     bool saveRadio();
     bool saveModel(uint8_t idx);
     void resetAllDefaults();
+    void seedDefaultModels();
     void clearModel(uint8_t idx);
     bool createModel(uint8_t idx, const char *name);
     bool duplicateModel(uint8_t src_idx, uint8_t dst_idx);

@@ -140,11 +140,11 @@ LIB.sim_reset()
 
 T0 = time.monotonic()
 MODELS = [
-    (1, 2, 0, b"Slash 4x4"),
-    (1, 1, 0, b"TRX-4"),
-    (1, 1, 1, b"Legacy TQ"),
-    (1, 1, 2, b"TQi Test"),
-    (1, 0, 0, b"Bench"),
+    (1, 1, 0, b"Traxxas TQ2"),
+    (1, 2, 0, b"ELRS RC Car"),
+    (1, 2, 0, b"ELRS Quad"),
+    (0, 0, 0, b""),
+    (0, 0, 0, b""),
     (0, 0, 0, b""),
     (0, 0, 0, b""),
     (0, 0, 0, b""),

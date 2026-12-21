@@ -402,6 +402,90 @@ bool ModelStore::save() {
     return ok;
 }
 
+static void setMixLine(ModelConfig &m, uint8_t ch, uint8_t src, int8_t weight,
+                       int8_t offset, int8_t expo, uint8_t op, uint8_t gate, const char *name) {
+    if (m.mix_count >= MAX_MIXES) return;
+    MixLine &ml = m.mixes[m.mix_count++];
+    memset(&ml, 0, sizeof(ml));
+    ml.ch     = ch;
+    ml.src    = src;
+    ml.weight = weight;
+    ml.offset = offset;
+    ml.expo   = expo;
+    ml.op     = op;
+    ml.gate   = gate;
+    strncpy(ml.name, name, MIX_NAME_LEN - 1);
+    ml.name[MIX_NAME_LEN - 1] = '\0';
+}
+
+void ModelStore::seedDefaultModels() {
+    for (uint8_t i = 0; i < MAX_MODELS; ++i) {
+        initEmptyModel(_cfg.models[i], i);
+    }
+
+    // Slot 1: Traxxas TQ2 (internal CYRF6936, 6 ch, RF-priority telemetry)
+    {
+        ModelConfig &m = _cfg.models[0];
+        m.used          = 1;
+        strncpy(m.name, "Traxxas TQ2", MODEL_NAME_LEN - 1);
+        m.module_type   = MOD_TRAXXAS_CYRF;
+        m.rf_subproto   = 0;  // TQ2 (6 ch)
+        m.rf_rx_num     = 0;
+        m.stm_telem_div = 80; // RF priority
+        setMixLine(m, 0, SRC_ST, 100, 0, 20, OP_ADD, GATE_ALWAYS, "Steer");
+        setMixLine(m, 0, SRC_TR,  20, 0,  0, OP_ADD, GATE_ALWAYS, "StTrim");
+        setMixLine(m, 1, SRC_TH, 100, 0, 15, OP_ADD, GATE_ALWAYS, "Throttle");
+        setMixLine(m, 2, SRC_SW, 100, 0,  0, OP_ADD, GATE_ALWAYS, "Rocker");
+        setMixLine(m, 3, SRC_FN, 100, 0,  0, OP_ADD, GATE_ALWAYS, "FnKnob");
+    }
+
+    // Slot 2: ELRS RC Car (external CRSF, 921.6k / 500 Hz, 16 ch)
+    {
+        ModelConfig &m = _cfg.models[1];
+        m.used            = 1;
+        strncpy(m.name, "ELRS RC Car", MODEL_NAME_LEN - 1);
+        m.module_type     = MOD_ELRS_MLRS;
+        m.crsf_baud_idx   = 2;   // 921600 baud
+        m.crsf_rate_hz    = 500; // 500 Hz
+        m.crsf_phase_lock = 1;
+        setMixLine(m, 0, SRC_ST, 100, 0, 20, OP_ADD, GATE_ALWAYS, "Steer");
+        setMixLine(m, 0, SRC_TR,  20, 0,  0, OP_ADD, GATE_ALWAYS, "StTrim");
+        setMixLine(m, 1, SRC_TH, 100, 0, 15, OP_ADD, GATE_ALWAYS, "Throttle");
+        setMixLine(m, 2, SRC_SW, 100, 0,  0, OP_ADD, GATE_ALWAYS, "Rocker");
+        setMixLine(m, 3, SRC_FN, 100, 0,  0, OP_ADD, GATE_ALWAYS, "FnKnob");
+        setMixLine(m, 4, SRC_MPU_X, 50, 0, 10, OP_ADD, GATE_ALWAYS, "ImuRoll");
+    }
+
+    // Slot 3: ELRS Quad (DJI Motion-Controller style, AETR, Loiter / PosHold)
+    //   CH1 Roll (A)     : IMU_ROLL (+100%, 30% expo) + ST (+35%, coordinated bank)
+    //   CH2 Pitch (E)    : TH trigger (+100%, 25% expo -> pull forward, push brake)
+    //   CH3 Throttle (T) : IMU_PITCH (+100%, 30% expo -> nose up climbs, level hovers)
+    //   CH4 Yaw (R)      : IMU_YAW_R (+100%, drift-free!) + ST (+75%)
+    //   CH5 Arm          : ROCKER switch
+    //   CH6 Flight Mode  : FN knob
+    //   CH7 Aux / Gimbal : TR trim knob
+    {
+        ModelConfig &m = _cfg.models[2];
+        m.used            = 1;
+        strncpy(m.name, "ELRS Quad", MODEL_NAME_LEN - 1);
+        m.module_type     = MOD_ELRS_MLRS;
+        m.crsf_baud_idx   = 2;   // 921600 baud
+        m.crsf_rate_hz    = 500; // 500 Hz
+        m.crsf_phase_lock = 1;
+        setMixLine(m, 0, SRC_MPU_X, 100, 0, 30, OP_ADD, GATE_ALWAYS, "BankTilt");
+        setMixLine(m, 0, SRC_ST,     35, 0, 25, OP_ADD, GATE_ALWAYS, "CoordRoll");
+        setMixLine(m, 1, SRC_TH,    100, 0, 25, OP_ADD, GATE_ALWAYS, "FwdPitch");
+        setMixLine(m, 2, SRC_MPU_Y, 100, 0, 30, OP_ADD, GATE_ALWAYS, "ClimbTilt");
+        setMixLine(m, 3, SRC_MPU_Z, 100, 0, 35, OP_ADD, GATE_ALWAYS, "YawPan");
+        setMixLine(m, 3, SRC_ST,     75, 0, 30, OP_ADD, GATE_ALWAYS, "WheelYaw");
+        setMixLine(m, 4, SRC_SW,    100, 0,  0, OP_ADD, GATE_ALWAYS, "Arm");
+        setMixLine(m, 5, SRC_FN,    100, 0,  0, OP_ADD, GATE_ALWAYS, "FltMode");
+        setMixLine(m, 6, SRC_TR,    100, 0,  0, OP_ADD, GATE_ALWAYS, "AuxTrim");
+    }
+
+    _cfg.active_model = 0;
+}
+
 void ModelStore::begin() {
     resetAllDefaults();
     // Mounts existing 1.375 MB data partition (formats on very first boot only).
@@ -415,8 +499,15 @@ void ModelStore::begin() {
     if (!loadRadio()) {
         saveRadio();
     }
+    bool any_used = false;
     for (uint8_t i = 0; i < MAX_MODELS; ++i) {
-        loadModel(i);
+        if (loadModel(i) && _cfg.models[i].used) {
+            any_used = true;
+        }
+    }
+    if (!any_used) {
+        seedDefaultModels();
+        save();
     }
 }
 
