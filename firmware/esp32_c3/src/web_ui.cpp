@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <Update.h>
+#include <esp_netif.h>
 #include <esp_wifi.h>
 #include <string.h>
 #include <stdlib.h>
@@ -72,9 +73,16 @@ void TqiWebUi::startSta() {
         return;
     }
     stopMdns();
+    const char *host = c.wifi_host[0] ? c.wifi_host : "tqi";
     WiFi.softAPdisconnect(true);
+    // Call setHostname BEFORE WiFi.mode(WIFI_STA) + explicitly on esp_netif so DHCP
+    // Option 12 sends "tqi" on the very first Discover/Request on every boot.
+    WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE, INADDR_NONE);
+    WiFi.setHostname(host);
     WiFi.mode(WIFI_STA);
-    WiFi.setHostname(c.wifi_host[0] ? c.wifi_host : "tqi");
+    if (esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")) {
+        esp_netif_set_hostname(sta, host);
+    }
     WiFi.setAutoReconnect(true);
     WiFi.setSleep(false);
     esp_wifi_set_ps(WIFI_PS_NONE);
