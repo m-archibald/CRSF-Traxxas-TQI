@@ -282,6 +282,7 @@ void TqiWebUi::registerRoutes() {
     _server.on("/api/hw/cfg", HTTP_POST, [this]() { handleHwCfg(); });
     _server.on("/api/imu/cal", HTTP_POST, [this]() { handleImuCal(); });
     _server.on("/api/imu/neutral", HTTP_POST, [this]() { handleImuNeutral(); });
+    _server.on("/api/cli", HTTP_POST, [this]() { handleCli(); });
     _server.on("/api/boot", HTTP_POST, [this]() { handleBoot(); });
     _server.on("/api/swim/probe", HTTP_POST, [this]() { handleSwimProbe(); });
     _server.on("/api/fw/stm8", HTTP_POST,
@@ -873,6 +874,45 @@ void TqiWebUi::handleHwCfg() {
     if (jsonGetInt(body, "oled_flip", v)) c.oled_flip = v ? 1 : 0;
     _store.saveRadio();
     sendJsonOk();
+}
+
+namespace {
+class CliCapture : public Print {
+public:
+    explicit CliCapture(char *buf, size_t cap) : _buf(buf), _cap(cap) { _buf[0] = '\0'; }
+    size_t write(uint8_t c) override {
+        if (_len + 1 < _cap) {
+            _buf[_len++] = static_cast<char>(c);
+            _buf[_len] = '\0';
+        }
+        return 1;
+    }
+    size_t length() const { return _len; }
+private:
+    char  *_buf;
+    size_t _cap;
+    size_t _len = 0;
+};
+} // namespace
+
+void TqiWebUi::handleCli() {
+    if (!_cli_fn) return sendJsonErr(501, "CLI handler not set");
+    String cmd = _server.arg("plain");
+    cmd.trim();
+    if (cmd.startsWith("{")) {
+        char extracted[96] = "";
+        if (jsonGetStr(cmd, "cmd", extracted, sizeof(extracted))) cmd = extracted;
+    }
+    if (cmd.length() == 0 || cmd.length() > 95) {
+        return sendJsonErr(400, "Empty or too-long cmd");
+    }
+    if (cmd.startsWith("swim flash")) {
+        return sendJsonErr(400, "Use FW tab for STM8 flashing");
+    }
+    char out_buf[1400];
+    CliCapture cap(out_buf, sizeof(out_buf));
+    _cli_fn(cmd.c_str(), cap);
+    _server.send(200, "text/plain; charset=utf-8", out_buf);
 }
 
 void TqiWebUi::handleBoot() {

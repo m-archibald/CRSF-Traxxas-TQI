@@ -425,6 +425,24 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
         <div><button class="bad" onclick="kickBoot()">STM8 Bootloader…</button></div>
       </div>
     </div>
+
+    <div class="card">
+      <b>Wi-Fi Debug Console (<code>POST /api/cli</code>)</b>
+      <div class="row" style="margin-top:8px">
+        <button class="sm" onclick="runCli('stats')">stats</button>
+        <button class="sm" onclick="runCli('crsf')">crsf</button>
+        <button class="sm" onclick="runCli('mpu')">mpu</button>
+        <button class="sm" onclick="runCli('bat')">bat</button>
+        <button class="sm" onclick="runCli('status')">status</button>
+        <button class="sm" onclick="runCli('info')">info</button>
+        <button class="sm" onclick="runCli('models')">models</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="cliIn" placeholder="e.g. model 2, crsf, mpu neutral, help" style="flex:1;min-width:180px" onkeydown="if(event.key==='Enter')runCli()">
+        <button class="pri sm" onclick="runCli()">Run</button>
+      </div>
+      <pre id="cliOut" style="margin:8px 0 0;padding:8px;background:#0b1120;border:1px solid var(--line);border-radius:7px;font:11px/1.35 ui-monospace,monospace;white-space:pre-wrap;max-height:220px;overflow:auto">(ready)</pre>
+    </div>
   </section>
 </main>
 
@@ -828,6 +846,19 @@ function delMix(){
   post('/api/mix/del',{idx:editIdx});
 }
 function setWifiPwr(){ post('/api/wifi/power',{qdbm:+document.getElementById('wifiPwr').value}); }
+async function runCli(preset){
+  const inp = document.getElementById('cliIn');
+  const out = document.getElementById('cliOut');
+  const cmd = (preset !== undefined ? preset : inp.value).trim();
+  if(!cmd) return;
+  inp.value = cmd;
+  try{
+    const r = await fetch('/api/cli',{method:'POST',headers:{'Content-Type':'text/plain'},body:cmd});
+    out.textContent = await r.text();
+  }catch(e){
+    out.textContent = 'CLI error: ' + e.message;
+  }
+}
 function saveHwCfg(){
   post('/api/hw/cfg',{
     vbat_warn:+document.getElementById('batWarn').value,

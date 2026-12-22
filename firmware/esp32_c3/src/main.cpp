@@ -128,30 +128,40 @@ static uint8_t  cmd_len = 0;
 static uint32_t last_print_ms = 0;
 static bool     print_stream = false; // off by default now that WebUI is live
 
-static void printHelp() {
-    Serial.println(F("\nCommands:"));
-    Serial.println(F("  stream on|off                 - toggle 10 Hz USB readout"));
-    Serial.println(F("  ip                            - print WebUI Wi-Fi mode, IP & mDNS"));
-    Serial.println(F("  wifi [set <ssid> [pass]|clear]- show or configure home Wi-Fi STA"));
-    Serial.println(F("  models                        - list stored models"));
-    Serial.println(F("  model <1-8>                   - switch active model"));
-    Serial.println(F("  hb on|off                     - toggle 1 Hz heartbeat to STM8"));
-    Serial.println(F("  led <0|1> <0-100> [on] [off]  - 0=Green, 1=Red, duty%, blink ms"));
-    Serial.println(F("  cyrf <0|1>                    - 0=reset/OFF, 1=enabled"));
-    Serial.println(F("  status                        - request & print MSG_STATUS"));
-    Serial.println(F("  rf off|tq2|tq1|tqi|bind|cancel|div <n> - test Traxxas CYRF6936"));
-    Serial.println(F("  info                          - request FW/OPTBL/UID"));
-    Serial.println(F("  stats                         - print UART & CRSF counters"));
-    Serial.println(F("  cal                           - push calibrated endpoints to STM8"));
-    Serial.println(F("  bat                           - read 2S battery voltage (GPIO0)"));
-    Serial.println(F("  oled [32|64] [flip 0|1]       - query or configure SSD1306 OLED"));
-    Serial.println(F("  mpu [cal|neutral|scan]        - read/calibrate MPU-6050 & scan I2C"));
-    Serial.println(F("  swim probe|reset|flash <bytes>- probe/reset/flash STM8 Intel HEX via SWIM"));
-    Serial.println(F("  boot                          - kick STM8 to UART3 ROM bootloader"));
-    Serial.println(F("  help                          - show this help"));
+static void handleConsoleLine(char *line, Print &out);
+
+static void webCliBridge(const char *cmd, Print &out) {
+    char buf[96];
+    strncpy(buf, cmd, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    handleConsoleLine(buf, out);
 }
 
-static void handleConsoleLine(char *line) {
+static void printHelp(Print &out) {
+    out.println(F("\nCommands:"));
+    out.println(F("  stream on|off                 - toggle 10 Hz USB readout"));
+    out.println(F("  ip                            - print WebUI Wi-Fi mode, IP & mDNS"));
+    out.println(F("  wifi [set <ssid> [pass]|clear]- show or configure home Wi-Fi STA"));
+    out.println(F("  models [seed]                 - list (or re-seed 3 defaults) models"));
+    out.println(F("  model <1-8>                   - switch active model"));
+    out.println(F("  hb on|off                     - toggle 1 Hz heartbeat to STM8"));
+    out.println(F("  led <0|1> <0-100> [on] [off]  - 0=Green, 1=Red, duty%, blink ms"));
+    out.println(F("  cyrf <0|1>                    - 0=reset/OFF, 1=enabled"));
+    out.println(F("  status                        - request & print MSG_STATUS"));
+    out.println(F("  rf off|tq2|tq1|tqi|bind|cancel - test Traxxas CYRF6936"));
+    out.println(F("  crsf                          - detailed CRSF TX/RX & telemetry dump"));
+    out.println(F("  info                          - request FW/OPTBL/UID"));
+    out.println(F("  stats                         - print UART & CRSF counters"));
+    out.println(F("  cal                           - push calibrated endpoints to STM8"));
+    out.println(F("  bat                           - read 2S battery voltage (GPIO0)"));
+    out.println(F("  oled [32|64] [flip 0|1]       - query or configure SSD1306 OLED"));
+    out.println(F("  mpu [cal|neutral|axes|scan]   - read/calibrate MPU-6050 & scan I2C"));
+    out.println(F("  swim probe|reset|dump|live    - STM8 SWIM diagnostics"));
+    out.println(F("  boot                          - kick STM8 to UART3 ROM bootloader"));
+    out.println(F("  help                          - show this help"));
+}
+
+static void handleConsoleLine(char *line, Print &out) {
     while (*line == ' ' || *line == '\t') line++;
     size_t n = strlen(line);
     while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\r' || line[n - 1] == '\n')) {
@@ -163,16 +173,47 @@ static void handleConsoleLine(char *line) {
     if (!tok) return;
 
     if (strcmp(tok, "help") == 0) {
-        printHelp();
+        printHelp(out);
+    } else if (strcmp(tok, "crsf") == 0) {
+        const auto &cs = crsf.stats();
+        out.printf("CRSF active=%d baud=%lu req=%uHz eff=%uHz lock=%d(int=%luus off=%ldus) sup=%d\n",
+                   cs.active ? 1 : 0, cs.baud, cs.req_rate_hz, cs.eff_rate_hz,
+                   cs.sync_locked ? 1 : 0, cs.sync_interval_us, static_cast<long>(cs.sync_offset_us),
+                   cs.tx_suppressed ? 1 : 0);
+        out.printf("  tx=%lu rx=%lu rx_crc_err=%lu\n", cs.tx_frames, cs.rx_frames, cs.rx_crc_errors);
+        if (cs.link.valid) {
+            out.printf("  LINK lq=%u%% rssi1=-%u rssi2=-%u snr=%ddB dl_lq=%u%% dl_rssi=-%u pwr=%umW mode=%u\n",
+                       cs.link.uplink_lq, cs.link.uplink_rssi_1, cs.link.uplink_rssi_2,
+                       cs.link.uplink_snr, cs.link.downlink_lq, cs.link.downlink_rssi,
+                       CrsfTx::txPowerMw(cs.link.tx_power), cs.link.rf_mode);
+        } else {
+            out.println(F("  LINK (none)"));
+        }
+        if (cs.batt.valid) {
+            out.printf("  BATT %.1fV %.1fA %lumAh %u%%\n",
+                       cs.batt.voltage_dv / 10.0f, cs.batt.current_da / 10.0f,
+                       static_cast<unsigned long>(cs.batt.capacity_mah), cs.batt.remaining_pct);
+        }
+        if (cs.gps.valid) {
+            out.printf("  GPS %.5f,%.5f sats=%u alt=%dm spd=%.1fkm/h hdg=%.1f\n",
+                       cs.gps.lat_e7 / 1e7, cs.gps.lon_e7 / 1e7,
+                       cs.gps.sats, cs.gps.alt_m, cs.gps.speed_dkmh / 10.0f, cs.gps.heading_cdeg / 100.0f);
+        }
+        if (cs.att.valid) {
+            out.printf("  ATT roll=%.1f pitch=%.1f yaw=%.1f deg\n",
+                       cs.att.roll_ddeg / 10.0f, cs.att.pitch_ddeg / 10.0f, cs.att.yaw_ddeg / 10.0f);
+        }
+        if (cs.fmode.valid) out.printf("  MODE %s\n", cs.fmode.mode);
+        if (cs.vario.valid) out.printf("  VARIO %+.2f m/s\n", cs.vario.vspeed_cms / 100.0f);
     } else if (strcmp(tok, "ip") == 0) {
         const char *host = store.cfg().wifi_host[0] ? store.cfg().wifi_host : "tqi";
-        Serial.printf("Wi-Fi=%s  IP=http://%s/  mDNS=http://%s.local/  SSID=%s\n",
+        out.printf("Wi-Fi=%s  IP=http://%s/  mDNS=http://%s.local/  SSID=%s\n",
                       web.wifiStateName(), web.ip().toString().c_str(), host,
                       store.cfg().wifi_ssid[0] ? store.cfg().wifi_ssid : "TQi-Config");
     } else if (strcmp(tok, "wifi") == 0) {
         char *sub = strtok(nullptr, " ");
         if (!sub) {
-            Serial.printf("mode=%s sta_ssid='%s' pass_set=%d host='%s' ip=%s\n",
+            out.printf("mode=%s sta_ssid='%s' pass_set=%d host='%s' ip=%s\n",
                           web.wifiStateName(),
                           store.cfg().wifi_ssid,
                           store.cfg().wifi_pass[0] ? 1 : 0,
@@ -183,12 +224,12 @@ static void handleConsoleLine(char *line) {
             store.cfg().wifi_pass[0] = '\0';
             store.saveRadio();
             web.applyWifiConfig();
-            Serial.println(F("Home Wi-Fi cleared -> switching to AP (TQi-Config / 10.0.0.1)"));
+            out.println(F("Home Wi-Fi cleared -> switching to AP (TQi-Config / 10.0.0.1)"));
         } else if (strcmp(sub, "set") == 0) {
             char *ssid = strtok(nullptr, " ");
             char *pass = strtok(nullptr, "");
             if (!ssid || !ssid[0]) {
-                Serial.println(F("Usage: wifi set <ssid> [password]"));
+                out.println(F("Usage: wifi set <ssid> [password]"));
                 return;
             }
             strncpy(store.cfg().wifi_ssid, ssid, WIFI_SSID_LEN - 1);
@@ -201,10 +242,10 @@ static void handleConsoleLine(char *line) {
             }
             store.saveRadio();
             web.applyWifiConfig();
-            Serial.printf("Home Wi-Fi saved ('%s') -> connecting (15 s -> AP fallback)\n",
+            out.printf("Home Wi-Fi saved ('%s') -> connecting (15 s -> AP fallback)\n",
                           store.cfg().wifi_ssid);
         } else {
-            Serial.println(F("Usage: wifi [set <ssid> [pass] | clear]"));
+            out.println(F("Usage: wifi [set <ssid> [pass] | clear]"));
         }
     } else if (strcmp(tok, "models") == 0) {
         char *sub = strtok(nullptr, " ");
@@ -212,12 +253,12 @@ static void handleConsoleLine(char *line) {
             store.seedDefaultModels();
             store.save();
             store.syncToStm8(tqi);
-            Serial.println(F("Seeded default models: 1=Traxxas TQ2, 2=ELRS RC Car, 3=ELRS Quad"));
+            out.println(F("Seeded default models: 1=Traxxas TQ2, 2=ELRS RC Car, 3=ELRS Quad"));
         }
         for (uint8_t i = 0; i < MAX_MODELS; ++i) {
             const auto &m = store.cfg().models[i];
             const char *mod = !m.used ? "EMPTY" : (m.module_type == 1 ? "CYRF" : (m.module_type == 2 ? "ELRS" : "OFF"));
-            Serial.printf("  %s%u: %-14s [%s] (%u mixes)\n",
+            out.printf("  %s%u: %-14s [%s] (%u mixes)\n",
                           i == store.activeIndex() ? "* " : "  ",
                           i + 1, m.used ? m.name : "(Empty)", mod, m.mix_count);
         }
@@ -227,37 +268,37 @@ static void handleConsoleLine(char *line) {
         if (store.setActiveModel(static_cast<uint8_t>(idx))) {
             store.saveRadio();
             store.syncToStm8(tqi);
-            Serial.printf("Active model -> %d: %s\n", idx + 1, store.activeModel().name);
+            out.printf("Active model -> %d: %s\n", idx + 1, store.activeModel().name);
         } else {
-            Serial.println(F("Usage: model <1-8>"));
+            out.println(F("Usage: model <1-8>"));
         }
     } else if (strcmp(tok, "stream") == 0) {
         char *arg = strtok(nullptr, " ");
         if (arg) print_stream = (strcmp(arg, "on") == 0 || strcmp(arg, "1") == 0);
-        Serial.printf("stream=%s\n", print_stream ? "on" : "off");
+        out.printf("stream=%s\n", print_stream ? "on" : "off");
     } else if (strcmp(tok, "hb") == 0) {
         char *arg = strtok(nullptr, " ");
         if (arg) tqi.setHeartbeatEnabled(strcmp(arg, "on") == 0 || strcmp(arg, "1") == 0);
-        Serial.printf("hb=%s\n", tqi.heartbeatEnabled() ? "on" : "off");
+        out.printf("hb=%s\n", tqi.heartbeatEnabled() ? "on" : "off");
     } else if (strcmp(tok, "led") == 0) {
         char *a0 = strtok(nullptr, " ");
         char *a1 = strtok(nullptr, " ");
         char *a2 = strtok(nullptr, " ");
         char *a3 = strtok(nullptr, " ");
         if (!a0 || !a1) {
-            Serial.println(F("Usage: led <0|1> <duty 0-100> [on_ms] [off_ms]"));
+            out.println(F("Usage: led <0|1> <duty 0-100> [on_ms] [off_ms]"));
             return;
         }
         tqi.setLed(atoi(a0), atoi(a1), a2 ? atoi(a2) : 0, a3 ? atoi(a3) : 0);
     } else if (strcmp(tok, "cyrf") == 0) {
         char *arg = strtok(nullptr, " ");
-        if (!arg) { Serial.println(F("Usage: cyrf <0|1>")); return; }
+        if (!arg) { out.println(F("Usage: cyrf <0|1>")); return; }
         tqi.setCyrf(atoi(arg) != 0);
     } else if (strcmp(tok, "status") == 0) {
         tqi.requestStatus();
         const auto &st = tqi.status();
         if (st.valid) {
-            Serial.printf("STATUS fw=%u.%u link=%d cyrf_en=%d cyrf_ok=%d bind=%d optbl=%d G=%u%%(%u/%u) R=%u%%(%u/%u)\n",
+            out.printf("STATUS fw=%u.%u link=%d cyrf_en=%d cyrf_ok=%d bind=%d optbl=%d G=%u%%(%u/%u) R=%u%%(%u/%u)\n",
                           st.fw_major, st.fw_minor,
                           st.link_ok() ? 1 : 0,
                           st.cyrf_enabled() ? 1 : 0,
@@ -267,15 +308,15 @@ static void handleConsoleLine(char *line) {
                           st.green_duty, st.green_on_ms, st.green_off_ms,
                           st.red_duty, st.red_on_ms, st.red_off_ms);
         } else {
-            Serial.println(F("STATUS requested (waiting for reply)"));
+            out.println(F("STATUS requested (waiting for reply)"));
         }
     } else if (strcmp(tok, "rf") == 0) {
         char *sub = strtok(nullptr, " ");
         if (!sub) {
-            Serial.println(F("Usage: rf off|tq2|tq1|tqi|bind|cancel [rx_num] [telem_div]"));
+            out.println(F("Usage: rf off|tq2|tq1|tqi|bind|cancel [rx_num] [telem_div]"));
         } else if (strcmp(sub, "off") == 0) {
             tqi.setMode(0, 0, 1);
-            Serial.println(F("TX CMD_SET_MODE -> SCAN_ONLY (CYRF OFF, full ~7 kHz telem)"));
+            out.println(F("TX CMD_SET_MODE -> SCAN_ONLY (CYRF OFF, full ~7 kHz telem)"));
         } else if (strcmp(sub, "tq2") == 0 || strcmp(sub, "tq1") == 0 || strcmp(sub, "tqi") == 0) {
             char *rxa = strtok(nullptr, " ");
             char *tda = strtok(nullptr, " ");
@@ -285,40 +326,40 @@ static void handleConsoleLine(char *line) {
             if (tdiv == 0) tdiv = 80;
             store.syncCalToStm8(tqi);
             tqi.setMode(mode, rx_num, tdiv);
-            Serial.printf("TX CMD_SET_MODE -> %s (mode=%u rx_num=%u tdiv=%u)\n",
+            out.printf("TX CMD_SET_MODE -> %s (mode=%u rx_num=%u tdiv=%u)\n",
                           sub, mode, rx_num, tdiv);
         } else if (strcmp(sub, "bind") == 0) {
             tqi.setBind(true);
-            Serial.println(F("TX CMD_BIND -> START"));
+            out.println(F("TX CMD_BIND -> START"));
         } else if (strcmp(sub, "cancel") == 0) {
             tqi.setBind(false);
-            Serial.println(F("TX CMD_BIND -> CANCEL"));
+            out.println(F("TX CMD_BIND -> CANCEL"));
         } else {
-            Serial.println(F("Usage: rf off|tq2|tq1|tqi|bind|cancel [rx_num] [telem_div]"));
+            out.println(F("Usage: rf off|tq2|tq1|tqi|bind|cancel [rx_num] [telem_div]"));
         }
     } else if (strcmp(tok, "info") == 0) {
         tqi.requestInfo();
     } else if (strcmp(tok, "stats") == 0) {
         const auto &st = tqi.stats();
         const auto &cs = crsf.stats();
-        Serial.printf("hz=%.1f ok=%lu drops=%lu crc=%lu fresh=%d model=%u(%s)\n",
+        out.printf("hz=%.1f ok=%lu drops=%lu crc=%lu fresh=%d model=%u(%s)\n",
                       st.telem_hz, st.frames_ok, st.seq_drops, st.crc_errors,
                       tqi.isFresh() ? 1 : 0,
                       store.activeIndex() + 1, store.activeModel().name);
-        Serial.printf("crsf active=%d baud=%lu rate=%uHz lock=%d(off=%ldus) tx=%lu rx=%lu lq=%u rssi=-%u\n",
+        out.printf("crsf active=%d baud=%lu rate=%uHz lock=%d(off=%ldus) tx=%lu rx=%lu lq=%u rssi=-%u\n",
                       cs.active ? 1 : 0, cs.baud, cs.eff_rate_hz,
                       cs.sync_locked ? 1 : 0, static_cast<long>(cs.sync_offset_us),
                       cs.tx_frames, cs.rx_frames,
                       cs.link.valid ? cs.link.uplink_lq : 0,
                       cs.link.valid ? cs.link.uplink_rssi_1 : 0);
-        Serial.printf("sync q=%u ok=%lu err=%lu\n",
+        out.printf("sync q=%u ok=%lu err=%lu\n",
                       tqi.syncPending(), tqi.syncOkCount(), tqi.syncErrCount());
     } else if (strcmp(tok, "cal") == 0) {
         store.syncCalToStm8(tqi);
-        Serial.println(F("TX CMD_SET_CAL -> STM8 endpoints synced & throttle neutral re-armed"));
+        out.println(F("TX CMD_SET_CAL -> STM8 endpoints synced & throttle neutral re-armed"));
     } else if (strcmp(tok, "bat") == 0) {
         const auto &b = bat.status();
-        Serial.printf("BAT %u mV (%.2f V, %u%%) adc=%u mV usb=%d warn=%d crit=%d [warn=%u crit=%u scale=%u‰]\n",
+        out.printf("BAT %u mV (%.2f V, %u%%) adc=%u mV usb=%d warn=%d crit=%d [warn=%u crit=%u scale=%u‰]\n",
                       b.mv, b.mv / 1000.0f, b.pct, b.adc_mv,
                       b.usb_only ? 1 : 0, b.low_warn ? 1 : 0, b.critical ? 1 : 0,
                       store.cfg().vbat_warn_mv, store.cfg().vbat_crit_mv, store.cfg().vbat_scale_pm);
@@ -332,24 +373,24 @@ static void handleConsoleLine(char *line) {
             store.saveRadio();
             oled.configure(store.cfg().oled_height, store.cfg().oled_flip != 0);
         }
-        Serial.printf("OLED present=%d addr=0x%02X %ux%u flip=%u\n",
+        out.printf("OLED present=%d addr=0x%02X %ux%u flip=%u\n",
                       oled.isPresent() ? 1 : 0, oled.address(), 128,
                       store.cfg().oled_height, store.cfg().oled_flip);
     } else if (strcmp(tok, "mpu") == 0) {
         char *sub = strtok(nullptr, " ");
         if (sub && strcmp(sub, "scan") == 0) {
-            Mpu6050::scanI2c(Serial);
+            Mpu6050::scanI2c(out);
         } else if (sub && strcmp(sub, "cal") == 0) {
             bool ok = mpu.calibrateGyro(store.cfg().mpu);
             if (ok) store.saveRadio();
-            Serial.printf("MPU gyro cal=%s bias=[%.2f, %.2f, %.2f] dps (saved)\n",
+            out.printf("MPU gyro cal=%s bias=[%.2f, %.2f, %.2f] dps (saved)\n",
                           ok ? "OK" : "FAIL",
                           store.cfg().mpu.gyro_bias[0], store.cfg().mpu.gyro_bias[1], store.cfg().mpu.gyro_bias[2]);
         } else if (sub && strcmp(sub, "neutral") == 0) {
             store.cfg().mpu.neutral_roll_deg  = mpu.reading().roll_deg;
             store.cfg().mpu.neutral_pitch_deg = mpu.reading().pitch_deg;
             store.saveRadio();
-            Serial.printf("MPU neutral saved: roll=%.1f deg pitch=%.1f deg\n",
+            out.printf("MPU neutral saved: roll=%.1f deg pitch=%.1f deg\n",
                           store.cfg().mpu.neutral_roll_deg, store.cfg().mpu.neutral_pitch_deg);
         } else if (sub && strcmp(sub, "axes") == 0) {
             char *a0 = strtok(nullptr, " ");
@@ -361,17 +402,17 @@ static void handleConsoleLine(char *line) {
                 store.cfg().mpu.axis_up    = static_cast<int8_t>(atoi(a2));
                 store.saveRadio();
             }
-            Serial.printf("MPU axes fwd=%d right=%d up=%d\n",
+            out.printf("MPU axes fwd=%d right=%d up=%d\n",
                           store.cfg().mpu.axis_fwd, store.cfg().mpu.axis_right, store.cfg().mpu.axis_up);
         } else {
             const auto &r = mpu.reading();
             if (!r.present) {
-                Serial.println(F("MPU-6050 not detected (try 'mpu scan')"));
+                out.println(F("MPU-6050 not detected (try 'mpu scan')"));
             } else {
-                Serial.printf("MPU 0x%02X WHO=0x%02X INT=%d T=%.1fC | CHIP a=[%+.3f %+.3f %+.3f]g g=[%+.1f %+.1f %+.1f]dps\n",
+                out.printf("MPU 0x%02X WHO=0x%02X INT=%d T=%.1fC | CHIP a=[%+.3f %+.3f %+.3f]g g=[%+.1f %+.1f %+.1f]dps\n",
                               r.addr, r.who_am_i, r.int_seen ? 1 : 0, r.temp_c,
                               r.ax_g, r.ay_g, r.az_g, r.gx_dps, r.gy_dps, r.gz_dps);
-                Serial.printf("  RADIO roll=%+.1f(rel %+.1f) pitch=%+.1f(rel %+.1f) yaw_rate=%+.1fdps | norm=[%d %d %d]\n",
+                out.printf("  RADIO roll=%+.1f(rel %+.1f) pitch=%+.1f(rel %+.1f) yaw_rate=%+.1fdps | norm=[%d %d %d]\n",
                               r.roll_deg, r.rel_roll_deg, r.pitch_deg, r.rel_pitch_deg,
                               r.world_yaw_dps, r.norm_roll, r.norm_pitch, r.norm_yaw_rate);
             }
@@ -380,7 +421,7 @@ static void handleConsoleLine(char *line) {
         char *sub = strtok(nullptr, " ");
         if (sub && strcmp(sub, "reset") == 0) {
             swim.hardwareReset(10);
-            Serial.println(F("SWIM: NRST pulsed (GPIO3), pins back to Hi-Z"));
+            out.println(F("SWIM: NRST pulsed (GPIO3), pins back to Hi-Z"));
         } else if (sub && strcmp(sub, "live") == 0) {
             char *a_arg = strtok(nullptr, " ");
             char *l_arg = strtok(nullptr, " ");
@@ -394,13 +435,13 @@ static void handleConsoleLine(char *line) {
             bool ok = swim.dumpLive(addr, blk, len, dm);
             tqi.setHeartbeatEnabled(prev_hb);
             if (!ok) {
-                Serial.println(F("SWIM live FAIL"));
+                out.println(F("SWIM live FAIL"));
             } else {
-                Serial.print(F("DM 7F90:"));
-                for (int i = 0; i < 10; ++i) Serial.printf(" %02X", dm[i]);
-                Serial.printf(" | 0x%04lX:", static_cast<unsigned long>(addr));
-                for (size_t i = 0; i < len; ++i) Serial.printf(" %02X", blk[i]);
-                Serial.println();
+                out.print(F("DM 7F90:"));
+                for (int i = 0; i < 10; ++i) out.printf(" %02X", dm[i]);
+                out.printf(" | 0x%04lX:", static_cast<unsigned long>(addr));
+                for (size_t i = 0; i < len; ++i) out.printf(" %02X", blk[i]);
+                out.println();
             }
         } else if (sub && strcmp(sub, "dump") == 0) {
             char *a_arg = strtok(nullptr, " ");
@@ -414,24 +455,24 @@ static void handleConsoleLine(char *line) {
             bool ok = swim.dumpAddr(addr, buf, len);
             tqi.setHeartbeatEnabled(prev_hb);
             if (!ok) {
-                Serial.println(F("SWIM dump FAIL"));
+                out.println(F("SWIM dump FAIL"));
             } else {
-                Serial.printf("MEM 0x%04lX:", static_cast<unsigned long>(addr));
-                for (size_t i = 0; i < len; ++i) Serial.printf(" %02X", buf[i]);
-                Serial.println();
+                out.printf("MEM 0x%04lX:", static_cast<unsigned long>(addr));
+                for (size_t i = 0; i < len; ++i) out.printf(" %02X", buf[i]);
+                out.println();
             }
         } else if (sub && strcmp(sub, "flash") == 0) {
             char *sz_arg = strtok(nullptr, " ");
             long expected = sz_arg ? atol(sz_arg) : 0;
             if (expected <= 0 || expected > 220000L) {
-                Serial.println(F("Usage: swim flash <hex_byte_len>"));
+                out.println(F("Usage: swim flash <hex_byte_len>"));
                 return;
             }
             const char *tmp = "/tmp_stm8.fw";
             if (LittleFS.exists(tmp)) LittleFS.remove(tmp);
             File f = LittleFS.open(tmp, "w");
             if (!f) {
-                Serial.println(F("SWIM flash ERR: cannot open LittleFS tmp"));
+                out.println(F("SWIM flash ERR: cannot open LittleFS tmp"));
                 return;
             }
             Serial.printf("READY %ld\n", expected);
@@ -455,7 +496,7 @@ static void handleConsoleLine(char *line) {
             f.close();
             if (got != expected) {
                 LittleFS.remove(tmp);
-                Serial.printf("SWIM flash ERR: got %ld/%ld bytes\n", got, expected);
+                out.printf("SWIM flash ERR: got %ld/%ld bytes\n", got, expected);
                 return;
             }
             const bool prev_hb = tqi.heartbeatEnabled();
@@ -464,11 +505,11 @@ static void handleConsoleLine(char *line) {
             LittleFS.remove(tmp);
             tqi.setHeartbeatEnabled(prev_hb);
             if (!r.ok) {
-                Serial.printf("SWIM flash FAIL: %s (bytes=%lu blocks=%lu)\n",
+                out.printf("SWIM flash FAIL: %s (bytes=%lu blocks=%lu)\n",
                               r.err, static_cast<unsigned long>(r.bytes),
                               static_cast<unsigned long>(r.blocks));
             } else {
-                Serial.printf("SWIM FLASH OK: %lu B (%lu blocks) verify=%s in %lu ms\n",
+                out.printf("SWIM FLASH OK: %lu B (%lu blocks) verify=%s in %lu ms\n",
                               static_cast<unsigned long>(r.bytes),
                               static_cast<unsigned long>(r.blocks),
                               r.verified ? "PASS" : "FAIL",
@@ -481,22 +522,22 @@ static void handleConsoleLine(char *line) {
             SwimProbeInfo p = swim.probe();
             tqi.setHeartbeatEnabled(prev_hb);
             if (!p.ok) {
-                Serial.printf("SWIM probe failed: %s\n", p.err);
+                out.printf("SWIM probe failed: %s\n", p.err);
             } else {
-                Serial.printf("SWIM OK sync=%luns CSR=0x%02X DM=0x%02X ROP=0x%02X OPTBL=%s UID=",
+                out.printf("SWIM OK sync=%luns CSR=0x%02X DM=0x%02X ROP=0x%02X OPTBL=%s UID=",
                               static_cast<unsigned long>(p.sync_ns), p.swim_csr, p.dm_csr2,
                               p.rop, (p.optbl == 0x55 && p.noptbl == 0xAA) ? "ON" : "OFF");
                 for (int i = 0; i < 12; ++i) {
-                    Serial.printf("%02X%s", p.uid[i], (i == 11) ? "\n" : " ");
+                    out.printf("%02X%s", p.uid[i], (i == 11) ? "\n" : " ");
                 }
             }
             store.syncToStm8(tqi);
         }
     } else if (strcmp(tok, "boot") == 0) {
-        Serial.println(F("TX CMD_ENTER_BOOT -> STM8 resets to UART3 ROM bootloader (8E1, 0x7F, 1s window)"));
+        out.println(F("TX CMD_ENTER_BOOT -> STM8 resets to UART3 ROM bootloader (8E1, 0x7F, 1s window)"));
         tqi.enterBootloader();
     } else {
-        Serial.printf("Unknown cmd: %s (type 'help')\n", tok);
+        out.printf("Unknown cmd: %s (type 'help')\n", tok);
     }
 }
 
@@ -513,6 +554,7 @@ void setup() {
                   oled.address(), store.cfg().oled_height, store.cfg().oled_flip);
     mpu.begin();
     web.setImuDriver(&mpu);
+    web.setCliHandler(webCliBridge);
     Serial.printf("MPU-6050: %s (0x%02X, WHO=0x%02X, axes=[%d,%d,%d])\n",
                   mpu.isPresent() ? "OK" : "not detected",
                   mpu.reading().addr, mpu.reading().who_am_i,
@@ -531,7 +573,7 @@ void setup() {
                   store.activeIndex() + 1,
                   store.activeModel().used ? store.activeModel().name : "Empty",
                   store.activeModel().mix_count);
-    printHelp();
+    printHelp(Serial);
 }
 
 void loop() {
@@ -569,7 +611,7 @@ void loop() {
         char c = static_cast<char>(Serial.read());
         if (c == '\n' || c == '\r') {
             cmd_buf[cmd_len] = '\0';
-            handleConsoleLine(cmd_buf);
+            handleConsoleLine(cmd_buf, Serial);
             cmd_len = 0;
         } else if (cmd_len < sizeof(cmd_buf) - 1) {
             cmd_buf[cmd_len++] = c;

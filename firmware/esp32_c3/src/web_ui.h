@@ -26,6 +26,8 @@ public:
     void setBatteryTelemetry(uint16_t mv, uint8_t pct, bool usb_only, bool low_warn, bool crit,
                              bool oled_ok, uint8_t oled_addr);
     void setImuDriver(Mpu6050 *mpu) { _mpu = mpu; }
+    using CliHandler = void (*)(const char *cmd, Print &out);
+    void setCliHandler(CliHandler fn) { _cli_fn = fn; }
     bool isRunning() const { return _running; }
     bool otaBusy() const { return _ota_busy; }
     WifiState wifiState() const { return _wifi_state; }
@@ -64,6 +66,7 @@ private:
     void handleHwCfg();
     void handleImuCal();
     void handleImuNeutral();
+    void handleCli();
     void handleBoot();
     void handleSwimProbe();
     void handleFwStm8Upload();
@@ -114,4 +117,5 @@ private:
     bool          _oled_ok        = false;
     uint8_t       _oled_addr      = 0x3C;
     Mpu6050      *_mpu            = nullptr;
+    CliHandler    _cli_fn         = nullptr;
 };
