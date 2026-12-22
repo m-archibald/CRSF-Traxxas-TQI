@@ -92,6 +92,9 @@ struct ModelConfig {
     uint8_t  crsf_baud_idx;          // 0=115200, 1=400000, 2=921600 (MOD_ELRS_MLRS)
     uint16_t crsf_rate_hz;           // 50..1000 Hz packet rate (MOD_ELRS_MLRS)
     uint8_t  crsf_phase_lock;        // 0/1 EdgeTX 0x3A/0x10 OPENTX_SYNC phase lock
+    uint8_t  mc3_rev_db;             // % reverse push threshold (default 8)
+    uint8_t  mc3_turn_db;            // % light pull threshold to unlock TRG gate (default 5)
+    uint8_t  mc3_fwd_db;             // % forward pull threshold before pitch ramps (default 25)
     uint8_t  mix_count;
     MixLine  mixes[MAX_MIXES];
     int16_t  subtrim[NUM_OUTPUT_CH]; // -250..+250 us
@@ -175,7 +178,7 @@ private:
     static int16_t applyExpo(int16_t x, int8_t expo);
     static int16_t mapLinear(uint16_t raw, const InputCal &c);
     int16_t mapThrottle(uint16_t raw, bool fresh, bool &safe);
-    bool gateOpen(uint8_t gate, const TqiInput &in, int16_t th_norm) const;
+    bool gateOpen(uint8_t gate, const TqiInput &in, int16_t th_norm, const ModelConfig &m) const;
 
     static bool writeAtomic(const char *path, const String &content);
     bool loadRadio();

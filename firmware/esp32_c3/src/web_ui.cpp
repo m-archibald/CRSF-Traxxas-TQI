@@ -268,6 +268,7 @@ void TqiWebUi::registerRoutes() {
     _server.on("/api/model/module", HTTP_POST, [this]() { handleModelModule(); });
     _server.on("/api/mix/save", HTTP_POST, [this]() { handleMixSave(); });
     _server.on("/api/mix/del", HTTP_POST, [this]() { handleMixDel(); });
+    _server.on("/api/model/mc3", HTTP_POST, [this]() { handleModelMc3(); });
     _server.on("/api/chlim", HTTP_POST, [this]() { handleChLim(); });
     _server.on("/api/cal/in", HTTP_POST, [this]() { handleCalIn(); });
     _server.on("/api/cal/thr", HTTP_POST, [this]() { handleCalThr(); });
@@ -319,14 +320,14 @@ void TqiWebUi::handleGetState() {
     char buf[1600];
     int n = snprintf(buf, sizeof(buf),
         "{\"fresh\":%s,\"hb\":%s,\"hz\":%.1f,\"ok\":%lu,\"drops\":%lu,\"crc\":%lu,"
-        "\"raw\":[%u,%u,%u,%u],\"btns\":[%d,%d,%d],\"max_ch\":%u,"
+        "\"raw\":[%u,%u,%u,%u],\"btns\":[%d,%d,%d],\"max_ch\":%u,\"th_norm\":%d,"
         "\"ch_norm\":[",
         _uart.isFresh() ? "true" : "false",
         in.stm_link_ok ? "true" : "false",
         st.telem_hz, st.frames_ok, st.seq_drops, st.crc_errors,
         in.steering, in.throttle, in.steering_trim, in.function_knob,
         in.rocker ? 1 : 0, in.menu ? 1 : 0, in.set ? 1 : 0,
-        _out.max_ch);
+        _out.max_ch, _out.src_norm[SRC_TH]);
     for (uint8_t c = 0; c < NUM_OUTPUT_CH; ++c) {
         n += snprintf(buf + n, sizeof(buf) - n, "%s%d", c ? "," : "", _out.ch_norm[c]);
     }
@@ -432,6 +433,9 @@ void TqiWebUi::handleGetConfig() {
         s += ",\"crsf_baud\":"; s += m.crsf_baud_idx;
         s += ",\"crsf_rate\":"; s += m.crsf_rate_hz;
         s += ",\"crsf_lock\":"; s += m.crsf_phase_lock;
+        s += ",\"mc3_rev\":"; s += m.mc3_rev_db;
+        s += ",\"mc3_turn\":"; s += m.mc3_turn_db;
+        s += ",\"mc3_fwd\":"; s += m.mc3_fwd_db;
         s += ",\"sub\":[";
         for (uint8_t k = 0; k < NUM_OUTPUT_CH; ++k) { if (k) s += ','; s += m.subtrim[k]; }
         s += "],\"min\":[";
@@ -623,6 +627,27 @@ void TqiWebUi::handleMixDel() {
     m.mix_count--;
     _store.saveModel(_store.activeIndex());
     _store.syncToStm8(_uart);
+    sendJsonOk();
+}
+
+void TqiWebUi::handleModelMc3() {
+    String body = _server.arg("plain");
+    int32_t rev = 8, turn = 5, fwd = 25;
+    auto &m = _store.activeModel();
+    rev  = m.mc3_rev_db;
+    turn = m.mc3_turn_db;
+    fwd  = m.mc3_fwd_db;
+    jsonGetInt(body, "rev", rev);
+    jsonGetInt(body, "turn", turn);
+    jsonGetInt(body, "fwd", fwd);
+    if (rev < 0) rev = 0;     if (rev > 40) rev = 40;
+    if (turn < 0) turn = 0;   if (turn > 40) turn = 40;
+    if (fwd < 5) fwd = 5;     if (fwd > 70) fwd = 70;
+    if (fwd < turn) fwd = turn;
+    m.mc3_rev_db  = static_cast<uint8_t>(rev);
+    m.mc3_turn_db = static_cast<uint8_t>(turn);
+    m.mc3_fwd_db  = static_cast<uint8_t>(fwd);
+    _store.saveModel(_store.activeIndex());
     sendJsonOk();
 }
 

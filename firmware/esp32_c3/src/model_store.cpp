@@ -139,6 +139,9 @@ void ModelStore::initEmptyModel(ModelConfig &m, uint8_t idx) {
     m.crsf_baud_idx   = 1;           // 400000 baud (EdgeTX default)
     m.crsf_rate_hz    = 250;         // 250 Hz default (up to 1000 Hz on 400k/921.6k)
     m.crsf_phase_lock = 1;           // EdgeTX 0x3A/0x10 OPENTX_SYNC enabled
+    m.mc3_rev_db      = 8;           // 8% reverse deadband / turn-gate threshold
+    m.mc3_turn_db     = 5;           // 5% light pull opens TRG turn/look-around gate
+    m.mc3_fwd_db      = 25;          // 25% pull before forward speed ramps 0->100%
     m.mix_count       = 0;
     for (uint8_t c = 0; c < NUM_OUTPUT_CH; ++c) {
         m.subtrim[c] = 0;
@@ -295,6 +298,10 @@ bool ModelStore::loadModel(uint8_t idx) {
     if (getIntIn(s, "crsf_baud", 0, end, v)) m.crsf_baud_idx = static_cast<uint8_t>(clamp16(v, 0, 2));
     if (getIntIn(s, "crsf_rate", 0, end, v)) m.crsf_rate_hz = static_cast<uint16_t>(clamp16(v, 50, 1000));
     if (getIntIn(s, "crsf_lock", 0, end, v)) m.crsf_phase_lock = v ? 1 : 0;
+    if (getIntIn(s, "mc3_rev", 0, end, v))   m.mc3_rev_db  = static_cast<uint8_t>(clamp16(v, 0, 40));
+    if (getIntIn(s, "mc3_turn", 0, end, v))  m.mc3_turn_db = static_cast<uint8_t>(clamp16(v, 0, 40));
+    if (getIntIn(s, "mc3_fwd", 0, end, v))   m.mc3_fwd_db  = static_cast<uint8_t>(clamp16(v, 5, 70));
+    if (m.mc3_fwd_db < m.mc3_turn_db)        m.mc3_fwd_db  = m.mc3_turn_db;
 
     getIntArrayIn(s, "sub", 0, end, m.subtrim, NUM_OUTPUT_CH);
     getIntArrayIn(s, "min", 0, end, m.ch_min, NUM_OUTPUT_CH);
@@ -367,6 +374,9 @@ bool ModelStore::saveModel(uint8_t idx) {
     s += ",\"crsf_baud\":"; s += m.crsf_baud_idx;
     s += ",\"crsf_rate\":"; s += m.crsf_rate_hz;
     s += ",\"crsf_lock\":"; s += m.crsf_phase_lock;
+    s += ",\"mc3_rev\":"; s += m.mc3_rev_db;
+    s += ",\"mc3_turn\":"; s += m.mc3_turn_db;
+    s += ",\"mc3_fwd\":"; s += m.mc3_fwd_db;
     s += ",\"sub\":[";
     for (uint8_t k = 0; k < NUM_OUTPUT_CH; ++k) { if (k) s += ','; s += m.subtrim[k]; }
     s += "],\"min\":[";
@@ -676,25 +686,28 @@ int16_t ModelStore::mapThrottle(uint16_t raw, bool fresh, bool &safe) {
     }
 }
 
-bool ModelStore::gateOpen(uint8_t gate, const TqiInput &in, int16_t th_norm) const {
+bool ModelStore::gateOpen(uint8_t gate, const TqiInput &in, int16_t th_norm, const ModelConfig &m) const {
+    const int16_t turn_th = static_cast<int16_t>(m.mc3_turn_db) * 10;
+    const int16_t rev_th  = -static_cast<int16_t>(m.mc3_rev_db) * 10;
     switch (gate) {
         case GATE_ALWAYS:  return true;
         case GATE_SW_ON:   return in.rocker;
         case GATE_SW_OFF:  return !in.rocker;
-        case GATE_TRG_ENG: return (th_norm > 50 || th_norm < -80);
+        case GATE_TRG_ENG: return (th_norm > turn_th || th_norm < rev_th);
         default:           return true;
     }
 }
 
-static int16_t mapMc3Trigger(int16_t th_norm) {
-    // Sizeable hover / look-around deadband: [-80 .. +250] -> 0
-    // Full-strength reverse ramp:           [-1000 .. -80] -> [-1000 .. 0]
-    // Smooth forward flight ramp:           [+250 .. +1000] -> [0 .. +1000]
-    if (th_norm > 250) {
-        return clamp16(((int32_t)(th_norm - 250) * 1000L) / 750L, 0, 1000);
+static int16_t mapMc3Trigger(int16_t th_norm, const ModelConfig &m) {
+    const int32_t fwd_th = static_cast<int32_t>(m.mc3_fwd_db) * 10L;
+    const int32_t rev_th = static_cast<int32_t>(m.mc3_rev_db) * 10L;
+    if (th_norm > fwd_th) {
+        const int32_t span = 1000L - fwd_th;
+        return (span > 0) ? clamp16(((int32_t)(th_norm - fwd_th) * 1000L) / span, 0, 1000) : 1000;
     }
-    if (th_norm < -80) {
-        return clamp16(((int32_t)(th_norm + 80) * 1000L) / 920L, -1000, 0);
+    if (th_norm < -rev_th) {
+        const int32_t span = 1000L - rev_th;
+        return (span > 0) ? clamp16(((int32_t)(th_norm + rev_th) * 1000L) / span, -1000, 0) : -1000;
     }
     return 0;
 }
@@ -703,6 +716,7 @@ void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out, con
     bool thr_safe = false;
     out.failsafe = !fresh;
     out.uses_mpu = activeModelUsesMpu();
+    const ModelConfig &m = activeModel();
 
     out.src_norm[SRC_NONE] = 0;
     out.src_norm[SRC_ST]   = fresh ? mapLinear(in.steering, _cfg.cal[0]) : 0;
@@ -716,13 +730,12 @@ void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out, con
     for (uint8_t i = 0; i < 6; ++i) {
         out.src_norm[SRC_MPU_X + i] = mpu_in ? mpu_in[i] : 0;
     }
-    out.src_norm[SRC_MC3_FWD] = thr_safe ? mapMc3Trigger(out.src_norm[SRC_TH]) : 0;
+    out.src_norm[SRC_MC3_FWD] = thr_safe ? mapMc3Trigger(out.src_norm[SRC_TH], m) : 0;
 
     out.thr_mode = _thr_mode;
     out.thr_safe = thr_safe;
 
     int32_t acc[NUM_OUTPUT_CH] = {0};
-    const ModelConfig &m = activeModel();
     out.max_ch      = maxChannelsFor(m);
     out.tx_suppress = !fresh; // No Pulses on link loss -> RX runs its own failsafe
 
@@ -731,7 +744,7 @@ void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out, con
         for (uint8_t i = 0; i < count; ++i) {
             const MixLine &ml = m.mixes[i];
             if (ml.ch >= out.max_ch || ml.src >= SRC_COUNT) continue;
-            if (!gateOpen(ml.gate, in, out.src_norm[SRC_TH])) continue;
+            if (!gateOpen(ml.gate, in, out.src_norm[SRC_TH], m)) continue;
 
             int16_t s = applyExpo(out.src_norm[ml.src], ml.expo);
             int32_t val = (static_cast<int32_t>(s) * ml.weight) / 100L + static_cast<int32_t>(ml.offset) * 10L;

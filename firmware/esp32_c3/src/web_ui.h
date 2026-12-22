@@ -50,6 +50,7 @@ private:
     void handleModelModule();
     void handleMixSave();
     void handleMixDel();
+    void handleModelMc3();
     void handleChLim();
     void handleCalIn();
     void handleCalThr();

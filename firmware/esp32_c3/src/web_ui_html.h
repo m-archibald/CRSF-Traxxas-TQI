@@ -137,6 +137,35 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
 
     <h2>Channel Limits & Reverse</h2>
     <div class="card" id="chLimits"></div>
+
+    <h2>MC3 Trigger Zones (Per-Model) <span id="mc3ZoneLbl" class="pill">REV/TURN/FWD</span></h2>
+    <div class="card">
+      <div style="font-size:12px;color:var(--sub);margin-bottom:8px">
+        Tunes the <code>MC3_FWD</code> virtual source &amp; <code>TRG ENGAGED</code> switch gate (used by any mix line gated on <code>TRG</code>). Releasing the trigger locks turning; light pull opens turning while hovering; pulling further ramps speed smoothly.
+      </div>
+      <div id="mc3Bar" style="position:relative;height:22px;background:#0b1120;border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-bottom:10px;display:flex">
+        <div id="zRev" style="background:rgba(245,158,11,.45);height:100%" title="Reverse / Brake"></div>
+        <div id="zLock" style="background:#0f172a;height:100%" title="Hover / Locked"></div>
+        <div id="zTurn" style="background:rgba(56,189,248,.45);height:100%" title="Turn / Look-Around Only"></div>
+        <div id="zFwd" style="background:rgba(16,185,129,.45);height:100%" title="Forward Flight"></div>
+        <div id="zNeedle" style="position:absolute;top:0;bottom:0;width:3px;background:#fff;left:50%;box-shadow:0 0 6px #fff"></div>
+      </div>
+      <div class="mform">
+        <div>
+          <label>Reverse Deadband: <b id="mc3RevV">8%</b></label>
+          <input id="mc3Rev" type="range" min="0" max="40" value="8" oninput="previewMc3()">
+        </div>
+        <div>
+          <label>Turn Gate Start: <b id="mc3TurnV">5%</b></label>
+          <input id="mc3Turn" type="range" min="0" max="40" value="5" oninput="previewMc3()">
+        </div>
+        <div>
+          <label>Forward Ramp Start: <b id="mc3FwdV">25%</b></label>
+          <input id="mc3Fwd" type="range" min="5" max="70" value="25" oninput="previewMc3()">
+        </div>
+        <div><button class="pri" onclick="saveMc3()">Save Trigger Zones</button></div>
+      </div>
+    </div>
   </section>
 
   <!-- INPUTS & CALIBRATION TAB -->
@@ -509,6 +538,7 @@ async function loadConfig(){
   renderModels();
   renderMixList();
   renderChLimits();
+  renderMc3();
   renderThrBtns();
   renderModuleTab();
   const m = CFG.models[CFG.active];
@@ -610,8 +640,43 @@ function gateActive(gate){
   if(!STATE) return true;
   if(gate===1) return STATE.btns[0]===1;
   if(gate===2) return STATE.btns[0]===0;
-  if(gate===3) return STATE.ch_norm && Math.abs(STATE.raw[1]-751)>40;
+  if(gate===3){
+    const m = CFG && CFG.models[CFG.active];
+    const t = m ? (m.mc3_turn||5)*10 : 50;
+    const r = m ? (m.mc3_rev||8)*10 : 80;
+    const th = STATE.th_norm || 0;
+    return th > t || th < -r;
+  }
   return true;
+}
+function renderMc3(){
+  const m = CFG.models[CFG.active];
+  document.getElementById('mc3Rev').value  = m.mc3_rev!==undefined  ? m.mc3_rev  : 8;
+  document.getElementById('mc3Turn').value = m.mc3_turn!==undefined ? m.mc3_turn : 5;
+  document.getElementById('mc3Fwd').value  = m.mc3_fwd!==undefined  ? m.mc3_fwd  : 25;
+  previewMc3();
+}
+function previewMc3(){
+  const r = +document.getElementById('mc3Rev').value;
+  const t = +document.getElementById('mc3Turn').value;
+  let f = +document.getElementById('mc3Fwd').value;
+  if(f < t){ f = t; document.getElementById('mc3Fwd').value = f; }
+  document.getElementById('mc3RevV').textContent  = `-${r}%`;
+  document.getElementById('mc3TurnV').textContent = `+${t}%`;
+  document.getElementById('mc3FwdV').textContent  = `+${f}%`;
+  document.getElementById('mc3ZoneLbl').textContent = `REV<-${r}% • TRG>+${t}% • FWD>+${f}%`;
+  // Map [-100..+100] -> [0..100%] bar width
+  document.getElementById('zRev').style.width  = ((100 - r) / 2) + '%';
+  document.getElementById('zLock').style.width = ((r + t) / 2) + '%';
+  document.getElementById('zTurn').style.width = ((f - t) / 2) + '%';
+  document.getElementById('zFwd').style.width  = ((100 - f) / 2) + '%';
+}
+function saveMc3(){
+  post('/api/model/mc3',{
+    rev:  +document.getElementById('mc3Rev').value,
+    turn: +document.getElementById('mc3Turn').value,
+    fwd:  +document.getElementById('mc3Fwd').value
+  });
 }
 function renderMixList(){
   const box = document.getElementById('mixList');
@@ -936,6 +1001,11 @@ function renderLive(){
   const dot = document.getElementById('linkDot');
   dot.className = 'dot ' + (STATE.fresh ? (STATE.hb ? 'ok' : 'warn') : '');
   document.getElementById('hdrHz').textContent = `${STATE.hz.toFixed(0)} Hz`;
+  const zn = document.getElementById('zNeedle');
+  if(zn && STATE.th_norm!==undefined){
+    const pct = Math.max(0, Math.min(100, (STATE.th_norm + 1000) / 20));
+    zn.style.left = pct + '%';
+  }
   const ht = document.getElementById('hdrThr');
   const modes = ['THR UNK','50/50','70/30'];
   ht.textContent = STATE.thr_safe ? modes[STATE.thr_mode] : 'THR LOCK';
