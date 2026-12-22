@@ -1,5 +1,5 @@
 #include "web_ui.h"
-#include "web_ui_html.h"
+#include "web_ui_html_gz.h"
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <ESPmDNS.h>
@@ -55,6 +55,8 @@ void TqiWebUi::startAp(bool is_fallback) {
     const IPAddress ap_mask(255, 255, 255, 0);
     WiFi.softAPConfig(ap_ip, ap_gw, ap_mask);
     WiFi.softAP(_ap_ssid, _ap_pass);
+    WiFi.setSleep(false);
+    esp_wifi_set_ps(WIFI_PS_NONE);
     setWifiPower(_store.cfg().wifi_tx_power_quarter_dbm);
     _wifi_state = is_fallback ? WIFI_STATE_AP_FALLBACK : WIFI_STATE_AP;
     _wifi_t0_ms = millis();
@@ -74,6 +76,8 @@ void TqiWebUi::startSta() {
     WiFi.mode(WIFI_STA);
     WiFi.setHostname(c.wifi_host[0] ? c.wifi_host : "tqi");
     WiFi.setAutoReconnect(true);
+    WiFi.setSleep(false);
+    esp_wifi_set_ps(WIFI_PS_NONE);
     setWifiPower(c.wifi_tx_power_quarter_dbm);
     WiFi.begin(c.wifi_ssid, c.wifi_pass);
     _wifi_state = WIFI_STATE_CONNECTING;
@@ -294,7 +298,11 @@ void TqiWebUi::registerRoutes() {
 }
 
 void TqiWebUi::handleRoot() {
-    _server.send_P(200, "text/html; charset=utf-8", TQI_WEB_HTML);
+    _server.sendHeader("Content-Encoding", "gzip");
+    _server.sendHeader("Cache-Control", "no-cache");
+    _server.send_P(200, "text/html; charset=utf-8",
+                   reinterpret_cast<const char *>(TQI_WEB_HTML_GZ),
+                   TQI_WEB_HTML_GZ_LEN);
 }
 
 void TqiWebUi::handleGetState() {
