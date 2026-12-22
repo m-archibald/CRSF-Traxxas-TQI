@@ -97,6 +97,7 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
   <div class="brand"><span id="linkDot" class="dot"></span>Traxxas TQi</div>
   <span id="hdrModel" class="pill acc">Slot 1 (Empty)</span>
   <span id="hdrThr" class="pill">THR --</span>
+  <span id="hdrArm" class="pill bad" style="display:none">ARM BLK!</span>
   <div class="spacer"></div>
   <span id="hdrHz" class="pill">0 Hz</span>
 </header>
@@ -196,6 +197,32 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
         <button class="sm" onclick="post('/api/imu/cal',{})">Calibrate Gyro Zero (Hold Still)</button>
         <button class="sm ok" onclick="post('/api/imu/neutral',{})">Set Neutral Grip Pose</button>
       </div>
+      <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+        <div class="mform">
+          <div>
+            <label>Tilt Full Scale: <b id="imuTiltFullV">40°</b></label>
+            <input id="imuTiltFull" type="range" min="10" max="90" value="40" oninput="previewImu()">
+          </div>
+          <div>
+            <label>Tilt Deadband: <b id="imuTiltDbV">2.5°</b></label>
+            <input id="imuTiltDb" type="range" min="0" max="15" step="0.5" value="2.5" oninput="previewImu()">
+          </div>
+          <div>
+            <label>Yaw Rate Full: <b id="imuYawFullV">120°/s</b></label>
+            <input id="imuYawFull" type="range" min="20" max="400" step="5" value="120" oninput="previewImu()">
+          </div>
+          <div>
+            <label>Yaw Deadband: <b id="imuYawDbV">6°/s</b></label>
+            <input id="imuYawDb" type="range" min="0" max="50" value="6" oninput="previewImu()">
+          </div>
+        </div>
+        <div class="mform" style="margin-top:8px">
+          <div><label>Axis Forward (+X)</label><select id="imuAxF"></select></div>
+          <div><label>Axis Right (+Y)</label><select id="imuAxR"></select></div>
+          <div><label>Axis Up (+Z)</label><select id="imuAxU"></select></div>
+          <div><button class="pri sm" onclick="saveImuCfg()">Save IMU Settings</button></div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -279,8 +306,19 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
       </div>
     </div>
 
-    <h2>Failsafe Policy</h2>
+    <h2>Safety &amp; Failsafe Policy</h2>
     <div class="card">
+      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--line)">
+        <div>
+          <div style="font-weight:700">Arm-Switch Safety Guard (<code>ROCKER</code>)</div>
+          <div style="font-size:12px;color:var(--sub);margin-top:3px">
+            If enabled, forces <code>SW</code> LOW (<code>-100%</code>) and flashes <b>ARM BLK!</b> on boot or model switch until the rocker switch is cycled OFF once.
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;text-transform:none;font-size:12px;color:var(--tx);cursor:pointer;margin:0;white-space:nowrap">
+          <input id="modArmGuard" type="checkbox" onchange="saveModule()"> Guard ON
+        </label>
+      </div>
       <div class="row" style="justify-content:space-between;align-items:center">
         <div>
           <div style="font-weight:700">No Pulses (Always Enforced)</div>
@@ -322,12 +360,17 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
       <div id="swimOut" class="notice" style="display:none"></div>
     </div>
     <div class="card">
-      <div style="font-weight:700">ExpressLRS / mLRS RF Module</div>
-      <div style="font-size:12px;color:var(--sub);margin:4px 0 10px">Upload external module firmware via UART passthrough / Wi-Fi redirect.</div>
-      <div class="row">
-        <input type="file" accept=".bin,.gz" disabled style="max-width:280px">
-        <button disabled>Flash Module (Planned)</button>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div style="font-weight:700">ExpressLRS / mLRS RF Module</div>
+        <span id="elrsWifiPill" class="pill">IDLE</span>
       </div>
+      <div style="font-size:12px;color:var(--sub);margin:4px 0 10px">Triggers the module's <b>Enable WiFi</b> command over CRSF (<code>0x28</code> ping → <code>0x2C/0x2B</code> scan → <code>0x2D</code> write) so you can flash it via its own Web UI.</div>
+      <div class="row">
+        <button id="elrsWifiBtn" class="pri" onclick="triggerElrsWifi()">Enable ELRS Wi-Fi Mode</button>
+        <input type="file" accept=".bin,.gz" disabled style="max-width:240px">
+        <button disabled>Direct Passthrough (Planned)</button>
+      </div>
+      <div id="elrsWifiOut" class="notice" style="display:none"></div>
     </div>
   </section>
 
@@ -553,6 +596,16 @@ async function loadConfig(){
   if(CFG.vbat_scale) document.getElementById('batScale').value = CFG.vbat_scale;
   if(CFG.oled_h) document.getElementById('oledH').value = String(CFG.oled_h);
   if(CFG.oled_flip!==undefined) document.getElementById('oledFlip').checked = (CFG.oled_flip!==0);
+  if(CFG.imu_tilt_full!==undefined) document.getElementById('imuTiltFull').value = CFG.imu_tilt_full;
+  if(CFG.imu_tilt_db!==undefined) document.getElementById('imuTiltDb').value = CFG.imu_tilt_db;
+  if(CFG.imu_yaw_full!==undefined) document.getElementById('imuYawFull').value = CFG.imu_yaw_full;
+  if(CFG.imu_yaw_db!==undefined) document.getElementById('imuYawDb').value = CFG.imu_yaw_db;
+  if(CFG.imu_axes && CFG.imu_axes.length===3){
+    document.getElementById('imuAxF').value = String(CFG.imu_axes[0]);
+    document.getElementById('imuAxR').value = String(CFG.imu_axes[1]);
+    document.getElementById('imuAxU').value = String(CFG.imu_axes[2]);
+  }
+  previewImu();
   renderModels();
   renderMixList();
   renderChLimits();
@@ -625,7 +678,8 @@ function renderModuleTab(){
         tdiv: opt.id===1 ? (+document.getElementById('modTdiv').value || 80) : 1,
         crsf_baud: +document.getElementById('crsfBaud').value,
         crsf_rate: +document.getElementById('crsfRate').value,
-        crsf_lock: document.getElementById('crsfLock').checked ? 1 : 0
+        crsf_lock: document.getElementById('crsfLock').checked ? 1 : 0,
+        arm_guard: document.getElementById('modArmGuard').checked ? 1 : 0
       });
     }},
       el('div',{class:'modtitle'}, opt.title, el('span',{class:'pill'+(m.mod===opt.id?' ok':'')}, m.mod===opt.id?'SELECTED':'SELECT')),
@@ -639,6 +693,7 @@ function renderModuleTab(){
   document.getElementById('crsfBaud').value = String(m.crsf_baud!==undefined ? m.crsf_baud : 1);
   document.getElementById('crsfRate').value = String(m.crsf_rate||250);
   document.getElementById('crsfLock').checked = (m.crsf_lock!==0);
+  document.getElementById('modArmGuard').checked = (m.arm_guard===1);
   document.getElementById('cyrfSettings').style.display = (m.mod===1) ? 'block' : 'none';
   document.getElementById('elrsSettings').style.display = (m.mod===2) ? 'block' : 'none';
 }
@@ -651,7 +706,8 @@ function saveModule(){
     tdiv: +document.getElementById('modTdiv').value,
     crsf_baud: +document.getElementById('crsfBaud').value,
     crsf_rate: +document.getElementById('crsfRate').value,
-    crsf_lock: document.getElementById('crsfLock').checked ? 1 : 0
+    crsf_lock: document.getElementById('crsfLock').checked ? 1 : 0,
+    arm_guard: document.getElementById('modArmGuard').checked ? 1 : 0
   });
 }
 function gateActive(gate){
@@ -776,6 +832,37 @@ function initModalSelects(){
   const ms = document.getElementById('mxSrc');
   for(let i=0;i<16;i++) mc.append(el('option',{value:i},`CH${i+1}`));
   SRCS.forEach((s,i)=>ms.append(el('option',{value:i},s)));
+  const axOpts = [[1,'+X'],[-1,'-X'],[2,'+Y'],[-2,'-Y'],[3,'+Z'],[-3,'-Z']];
+  ['imuAxF','imuAxR','imuAxU'].forEach(id=>{
+    const sel = document.getElementById(id);
+    axOpts.forEach(([v,lbl])=>sel.append(el('option',{value:v},lbl)));
+  });
+}
+function previewImu(){
+  document.getElementById('imuTiltFullV').textContent = document.getElementById('imuTiltFull').value + '°';
+  document.getElementById('imuTiltDbV').textContent   = (+document.getElementById('imuTiltDb').value).toFixed(1) + '°';
+  document.getElementById('imuYawFullV').textContent  = document.getElementById('imuYawFull').value + '°/s';
+  document.getElementById('imuYawDbV').textContent    = document.getElementById('imuYawDb').value + '°/s';
+}
+function saveImuCfg(){
+  post('/api/imu/cfg',{
+    tilt_full: +document.getElementById('imuTiltFull').value,
+    tilt_db:   +document.getElementById('imuTiltDb').value,
+    yaw_full:  +document.getElementById('imuYawFull').value,
+    yaw_db:    +document.getElementById('imuYawDb').value,
+    ax_f:      +document.getElementById('imuAxF').value,
+    ax_r:      +document.getElementById('imuAxR').value,
+    ax_u:      +document.getElementById('imuAxU').value
+  });
+}
+async function triggerElrsWifi(){
+  const box = document.getElementById('elrsWifiOut');
+  box.style.display = 'block';
+  box.textContent = 'Requesting ELRS Wi-Fi mode via CRSF…';
+  const r = await fetch('/api/elrs/wifi',{method:'POST'});
+  const d = await r.json().catch(()=>({ok:false,msg:'Error'}));
+  box.textContent = d.msg || (d.ok ? 'Sent' : 'Failed');
+  toast(d.ok ? 'CRSF Wi-Fi scan started' : (d.msg||'Failed'), !d.ok);
 }
 function openMixModal(idx, defCh=0){
   editIdx = idx;
@@ -1041,6 +1128,15 @@ function renderLive(){
   const modes = ['THR UNK','50/50','70/30'];
   ht.textContent = STATE.thr_safe ? modes[STATE.thr_mode] : 'THR LOCK';
   ht.className = 'pill ' + (STATE.thr_safe ? 'ok' : 'bad');
+  const ha = document.getElementById('hdrArm');
+  if(ha) ha.style.display = STATE.arm_blk ? 'inline-block' : 'none';
+  const ewp = document.getElementById('elrsWifiPill');
+  const ewo = document.getElementById('elrsWifiOut');
+  if(ewp && STATE.elrs_wifi){
+    ewp.textContent = STATE.elrs_wifi==='Idle' ? 'IDLE' : STATE.elrs_wifi.slice(0,22);
+    ewp.className = 'pill ' + (STATE.elrs_wifi.includes('sent')?'ok':(STATE.elrs_wifi.includes('No reply')||STATE.elrs_wifi.includes('not found')||STATE.elrs_wifi.includes('Timed out')?'warn':'acc'));
+    if(ewo && ewo.style.display==='block' && STATE.elrs_wifi!=='Idle') ewo.textContent = STATE.elrs_wifi;
+  }
 
   const ob = document.getElementById('outBars');
   ob.replaceChildren();

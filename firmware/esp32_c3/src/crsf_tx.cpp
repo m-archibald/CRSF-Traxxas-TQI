@@ -1,6 +1,20 @@
 #include "crsf_tx.h"
+#include <ctype.h>
+#include <string.h>
 
 namespace {
+bool strContainsCaseInsensitive(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return false;
+    for (const char *h = hay; *h; ++h) {
+        const char *a = h;
+        const char *b = needle;
+        while (*a && *b && tolower(static_cast<unsigned char>(*a)) == tolower(static_cast<unsigned char>(*b))) {
+            a++; b++;
+        }
+        if (!*b) return true;
+    }
+    return false;
+}
 uint8_t s_crc_lut[256];
 bool    s_crc_ready = false;
 
@@ -141,8 +155,94 @@ void CrsfTx::end() {
     _stats.fmode.valid   = false;
     _stats.vario.valid   = false;
     _stats.vario.alt_valid = false;
-    _rx_pos              = 0;
-    _rx_exp              = 0;
+    _wifi_state            = ELRS_WIFI_IDLE;
+    _rx_pos                = 0;
+    _rx_exp                = 0;
+}
+
+void CrsfTx::sendExtFrame(uint8_t type, uint8_t dest, uint8_t orig,
+                          const uint8_t *payload, uint8_t pay_len) {
+    if (pay_len > CrsfProto::MAX_FRAME_LEN - 6) return;
+    uint8_t frame[CrsfProto::MAX_FRAME_LEN];
+    frame[0] = dest;
+    frame[1] = static_cast<uint8_t>(4 + pay_len); // type + dest + orig + payload + crc
+    frame[2] = type;
+    frame[3] = dest;
+    frame[4] = orig;
+    if (payload && pay_len > 0) memcpy(frame + 5, payload, pay_len);
+    const uint8_t crc_idx = static_cast<uint8_t>(5 + pay_len);
+    frame[crc_idx] = crc8DvbS2(frame + 2, static_cast<size_t>(3 + pay_len));
+    _serial.write(frame, static_cast<size_t>(crc_idx + 1));
+    _stats.tx_frames++;
+}
+
+void CrsfTx::sendDevicePing() {
+    sendExtFrame(CrsfProto::TYPE_DEVICE_PING, CrsfProto::SYNC_MODULE,
+                 CrsfProto::SYNC_HANDSET, nullptr, 0);
+}
+
+void CrsfTx::sendParamRead(uint8_t param_idx, uint8_t chunk) {
+    const uint8_t p[2] = { param_idx, chunk };
+    sendExtFrame(CrsfProto::TYPE_PARAM_READ, CrsfProto::SYNC_MODULE,
+                 CrsfProto::SYNC_HANDSET, p, 2);
+}
+
+void CrsfTx::sendParamWriteU8(uint8_t param_idx, uint8_t val) {
+    const uint8_t p[2] = { param_idx, val };
+    sendExtFrame(CrsfProto::TYPE_PARAM_WRITE, CrsfProto::SYNC_MODULE,
+                 CrsfProto::SYNC_HANDSET, p, 2);
+}
+
+CrsfTx::ElrsWifiState CrsfTx::requestElrsWifi() {
+    if (!_stats.active) {
+        _wifi_state = ELRS_WIFI_INACTIVE;
+        return _wifi_state;
+    }
+    _wifi_state     = ELRS_WIFI_PINGING;
+    _wifi_param_cnt = 0;
+    _wifi_scan_idx  = 1;
+    _wifi_param_idx = 0;
+    _wifi_step_ms   = millis();
+    _wifi_tx_ms     = _wifi_step_ms;
+    sendDevicePing();
+    return _wifi_state;
+}
+
+const char *CrsfTx::elrsWifiStatusText() const {
+    switch (_wifi_state) {
+        case ELRS_WIFI_PINGING:    return "Pinging ELRS module (0x28)...";
+        case ELRS_WIFI_SCANNING:   return "Scanning params for WiFi (0x2C)...";
+        case ELRS_WIFI_TRIGGERING: return "Sending Enable WiFi command (0x2D)...";
+        case ELRS_WIFI_SENT:       return "Enable WiFi sent (look for ExpressLRS TX AP)";
+        case ELRS_WIFI_NOT_FOUND:  return "WiFi command param not found in ELRS menu";
+        case ELRS_WIFI_TIMEOUT:    return (_stats.rx_frames == 0)
+                                          ? "No reply (ELRS module disconnected?)"
+                                          : "Timed out waiting for ELRS param reply";
+        case ELRS_WIFI_INACTIVE:   return "CRSF inactive (select an ELRS model first)";
+        default:                   return "Idle";
+    }
+}
+
+void CrsfTx::tickElrsWifi(uint32_t now_ms) {
+    if (_wifi_state == ELRS_WIFI_PINGING) {
+        if (now_ms - _wifi_step_ms > 4000) {
+            _wifi_state = ELRS_WIFI_TIMEOUT;
+        } else if (now_ms - _wifi_tx_ms >= 500) {
+            _wifi_tx_ms = now_ms;
+            sendDevicePing();
+        }
+    } else if (_wifi_state == ELRS_WIFI_SCANNING) {
+        if (now_ms - _wifi_step_ms > 8000) {
+            _wifi_state = ELRS_WIFI_TIMEOUT;
+        } else if (now_ms - _wifi_tx_ms >= 250) {
+            _wifi_tx_ms = now_ms;
+            sendParamRead(_wifi_scan_idx, 0);
+        }
+    } else if (_wifi_state == ELRS_WIFI_TRIGGERING) {
+        if (now_ms - _wifi_step_ms > 3000) {
+            _wifi_state = ELRS_WIFI_SENT; // many ELRS builds jump straight to AP without final status
+        }
+    }
 }
 
 void CrsfTx::sendRcFrame(const MixerOutputs &out) {
@@ -276,6 +376,59 @@ void CrsfTx::handleRxFrame(const uint8_t *frame, uint8_t len) {
         }
         _stats.vario.alt_valid   = true;
         _stats.vario.last_alt_ms = now_ms;
+    } else if (type == CrsfProto::TYPE_DEVICE_INFO && len >= 20 &&
+               frame[4] == CrsfProto::SYNC_MODULE && _wifi_state == ELRS_WIFI_PINGING) {
+        // Tail bytes: [..., serial(4), hw(4), fw(4), field_count(1), param_ver(1), CRC(1)]
+        const uint8_t field_cnt = frame[len - 3];
+        if (field_cnt == 0) {
+            _wifi_state = ELRS_WIFI_NOT_FOUND;
+        } else {
+            _wifi_param_cnt = field_cnt;
+            _wifi_scan_idx  = 1;
+            _wifi_state     = ELRS_WIFI_SCANNING;
+            _wifi_step_ms   = now_ms;
+            _wifi_tx_ms     = now_ms;
+            sendParamRead(_wifi_scan_idx, 0);
+        }
+    } else if (type == CrsfProto::TYPE_PARAM_ENTRY && len >= 11 &&
+               frame[4] == CrsfProto::SYNC_MODULE) {
+        // [sync, len, 0x2B, dst, orig, param_idx, chunks_left, parent, type, name\0, ..., CRC]
+        const uint8_t pidx = frame[5];
+        const uint8_t ptype = frame[8] & 0x7Fu;
+        char pname[28];
+        size_t n = 0;
+        uint8_t pos = 9;
+        while (pos < len - 1 && frame[pos] != '\0' && n < sizeof(pname) - 1) {
+            pname[n++] = static_cast<char>(frame[pos++]);
+        }
+        pname[n] = '\0';
+        const uint8_t after_nul = (pos < len - 1) ? static_cast<uint8_t>(pos + 1) : 0;
+
+        if (_wifi_state == ELRS_WIFI_SCANNING && pidx == _wifi_scan_idx) {
+            if (ptype == CrsfProto::PARAM_TYPE_CMD &&
+                strContainsCaseInsensitive(pname, "wifi")) {
+                _wifi_param_idx = pidx;
+                _wifi_state     = ELRS_WIFI_TRIGGERING;
+                _wifi_step_ms   = now_ms;
+                _wifi_tx_ms     = now_ms;
+                sendParamWriteU8(pidx, CrsfProto::CMD_CLICK);
+            } else if (_wifi_scan_idx < _wifi_param_cnt) {
+                _wifi_scan_idx++;
+                _wifi_tx_ms = now_ms;
+                sendParamRead(_wifi_scan_idx, 0);
+            } else {
+                _wifi_state = ELRS_WIFI_NOT_FOUND;
+            }
+        } else if (_wifi_state == ELRS_WIFI_TRIGGERING && pidx == _wifi_param_idx &&
+                   after_nul > 0 && after_nul < len - 1) {
+            const uint8_t status = frame[after_nul];
+            if (status == CrsfProto::CMD_STATUS_CFM) {
+                sendParamWriteU8(pidx, CrsfProto::CMD_CONFIRM);
+                _wifi_state = ELRS_WIFI_SENT;
+            } else if (status == 0x01 || status == 0x02 || status == 0x04) {
+                _wifi_state = ELRS_WIFI_SENT;
+            }
+        }
     } else if (type == CrsfProto::TYPE_RADIO_ID && len >= 15 &&
                frame[5] == CrsfProto::SUBCMD_TIMING) {
         // EdgeTX OPENTX_SYNC / CRSFShot: big-endian 100 ns ticks
@@ -318,6 +471,7 @@ void CrsfTx::update(const MixerOutputs &out) {
     pollRx();
 
     const uint32_t now_ms = millis();
+    tickElrsWifi(now_ms);
     if (_stats.sync_locked && (now_ms - _last_sync_ms > 500)) {
         // Module stopped sending OPENTX_SYNC -> fall back to configured rate
         _stats.sync_locked = false;

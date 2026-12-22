@@ -91,6 +91,9 @@ class OledState(ctypes.Structure):
         ("baro_alt_valid", ctypes.c_uint8),
         ("baro_alt_dm", ctypes.c_int16),
         ("wifi_sta", ctypes.c_uint8),
+        ("wifi_rssi", ctypes.c_int8),
+        ("wifi_ip", ctypes.c_char * 16),
+        ("arm_blocked", ctypes.c_uint8),
     ]
 
 
@@ -129,6 +132,7 @@ LIB.sim_set_telem_page.argtypes = [ctypes.c_uint8]
 LIB.sim_update.argtypes = [
     ctypes.POINTER(OledState),
     ctypes.POINTER(ctypes.c_uint8),
+    ctypes.POINTER(ctypes.c_int),
     ctypes.POINTER(ctypes.c_int),
     ctypes.POINTER(ctypes.c_int),
     ctypes.POINTER(ctypes.c_int),
@@ -240,6 +244,9 @@ def render_frame(req: dict) -> dict:
     st.baro_alt_valid = 1 if req.get("gps_valid", True) else 0
     st.baro_alt_dm = int(req.get("gps_alt", 125)) * 10
     st.wifi_sta = int(req.get("wifi_sta", 1))
+    st.wifi_rssi = int(req.get("wifi_rssi", -58))
+    st.wifi_ip = str(req.get("wifi_ip", "10.1.0.106"))[:15].encode("ascii", errors="ignore")
+    st.arm_blocked = 1 if req.get("arm_blocked", False) else 0
 
     fb = (ctypes.c_uint8 * 1024)()
     out_scr = ctypes.c_int(0)
@@ -247,7 +254,10 @@ def render_frame(req: dict) -> dict:
     out_alert = ctypes.c_int(0)
     out_bind_tog = ctypes.c_int(0)
     out_tp = ctypes.c_int(0)
-    sel = LIB.sim_update(ctypes.byref(st), fb, ctypes.byref(out_scr), ctypes.byref(out_cur), ctypes.byref(out_alert), ctypes.byref(out_bind_tog), ctypes.byref(out_tp))
+    out_imu_zero = ctypes.c_int(0)
+    sel = LIB.sim_update(ctypes.byref(st), fb, ctypes.byref(out_scr), ctypes.byref(out_cur),
+                         ctypes.byref(out_alert), ctypes.byref(out_bind_tog), ctypes.byref(out_tp),
+                         ctypes.byref(out_imu_zero))
 
     return {
         "fb": list(fb),
@@ -256,6 +266,7 @@ def render_frame(req: dict) -> dict:
         "cursor": out_cur.value,
         "alert": out_alert.value,
         "bind_toggle": out_bind_tog.value,
+        "imu_zero": out_imu_zero.value,
         "selected_model": sel,
         "bat_pct": st.bat_pct,
     }
@@ -280,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(n) or b"{}")
         if self.path == "/api/screen":
-            LIB.sim_set_screen(int(body.get("screen", 0)) & 3)
+            LIB.sim_set_screen(int(body.get("screen", 0)) % 5)
             resp = json.dumps({"ok": True}).encode()
         elif self.path == "/api/telem_page":
             LIB.sim_set_telem_page(int(body.get("tp", 0)) % 5)

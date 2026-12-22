@@ -108,6 +108,10 @@ static void populateOledState(OledState &os) {
     os.wifi_sta = (ws == TqiWebUi::WIFI_STATE_STA_OK) ? 1
                 : (ws == TqiWebUi::WIFI_STATE_CONNECTING ? 2
                 : (ws == TqiWebUi::WIFI_STATE_AP_FALLBACK ? 3 : 0));
+    os.wifi_rssi = (ws == TqiWebUi::WIFI_STATE_STA_OK) ? static_cast<int8_t>(WiFi.RSSI()) : 0;
+    strncpy(os.wifi_ip, web.ip().toString().c_str(), sizeof(os.wifi_ip) - 1);
+    os.wifi_ip[sizeof(os.wifi_ip) - 1] = '\0';
+    os.arm_blocked = mixer_out.arm_blocked ? 1 : 0;
 }
 
 static void syncCrsfFromActiveModel() {
@@ -149,7 +153,7 @@ static void printHelp(Print &out) {
     out.println(F("  cyrf <0|1>                    - 0=reset/OFF, 1=enabled"));
     out.println(F("  status                        - request & print MSG_STATUS"));
     out.println(F("  rf off|tq2|tq1|tqi|bind|cancel - test Traxxas CYRF6936"));
-    out.println(F("  crsf                          - detailed CRSF TX/RX & telemetry dump"));
+    out.println(F("  crsf [wifi]                   - CRSF dump or trigger ELRS Wi-Fi mode"));
     out.println(F("  info                          - request FW/OPTBL/UID"));
     out.println(F("  stats                         - print UART & CRSF counters"));
     out.println(F("  cal                           - push calibrated endpoints to STM8"));
@@ -175,11 +179,17 @@ static void handleConsoleLine(char *line, Print &out) {
     if (strcmp(tok, "help") == 0) {
         printHelp(out);
     } else if (strcmp(tok, "crsf") == 0) {
+        char *sub = strtok(nullptr, " ");
+        if (sub && strcmp(sub, "wifi") == 0) {
+            crsf.requestElrsWifi();
+            out.printf("ELRS Wi-Fi: %s\n", crsf.elrsWifiStatusText());
+            return;
+        }
         const auto &cs = crsf.stats();
-        out.printf("CRSF active=%d baud=%lu req=%uHz eff=%uHz lock=%d(int=%luus off=%ldus) sup=%d\n",
+        out.printf("CRSF active=%d baud=%lu req=%uHz eff=%uHz lock=%d(int=%luus off=%ldus) sup=%d wifi='%s'\n",
                    cs.active ? 1 : 0, cs.baud, cs.req_rate_hz, cs.eff_rate_hz,
                    cs.sync_locked ? 1 : 0, cs.sync_interval_us, static_cast<long>(cs.sync_offset_us),
-                   cs.tx_suppressed ? 1 : 0);
+                   cs.tx_suppressed ? 1 : 0, crsf.elrsWifiStatusText());
         out.printf("  tx=%lu rx=%lu rx_crc_err=%lu\n", cs.tx_frames, cs.rx_frames, cs.rx_crc_errors);
         if (cs.link.valid) {
             out.printf("  LINK lq=%u%% rssi1=-%u rssi2=-%u snr=%ddB dl_lq=%u%% dl_rssi=-%u pwr=%umW mode=%u\n",
@@ -597,13 +607,21 @@ void loop() {
     OledState os;
     populateOledState(os);
     bool oled_bind_toggle = false;
-    int8_t oled_sel = oled.update(os, &oled_bind_toggle);
+    bool oled_imu_zero = false;
+    int8_t oled_sel = oled.update(os, &oled_bind_toggle, &oled_imu_zero);
     if (oled_sel >= 0 && oled_sel < MAX_MODELS && store.setActiveModel(static_cast<uint8_t>(oled_sel))) {
         store.saveRadio();
         store.syncToStm8(tqi);
     }
     if (oled_bind_toggle) {
         tqi.setBind(!tqi.status().binding());
+    }
+    if (oled_imu_zero && mpu.isPresent()) {
+        store.cfg().mpu.neutral_roll_deg  = mpu.reading().roll_deg;
+        store.cfg().mpu.neutral_pitch_deg = mpu.reading().pitch_deg;
+        store.saveRadio();
+        Serial.printf("OLED SYS -> IMU neutral saved: roll=%.1f pitch=%.1f\n",
+                      store.cfg().mpu.neutral_roll_deg, store.cfg().mpu.neutral_pitch_deg);
     }
     web.update(mixer_out);
 

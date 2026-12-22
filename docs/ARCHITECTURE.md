@@ -31,11 +31,11 @@ Trade-offs captured during reverse engineering for converting the Traxxas TQi (`
 | `GPIO10` | STM8 `RX3` (`PD6`, Header Pin 3) | `UART1` TX (non-strapping, quiet on boot) |
 | `GPIO21` | ELRS / mLRS RX | `UART0` TX (CRSF `115200`/`400k`/`921.6k`; brief `115200` ROM banner ignored by CRSF CRC) |
 | `GPIO20` | ELRS / mLRS TX | `UART0` RX (CRSF telemetry + `0x3A/0x10` phase lock) |
-| `GPIO7` | `MPU-6050` `INT` | Data-ready interrupt (future IMU driver) |
-| `GPIO6` | I²C `SDA` | `0.96"` OLED (`0x3C`) + `MPU-6050` (`0x68`, onboard `2.2 kΩ` pull-ups) |
-| `GPIO5` | I²C `SCL` | Shared I²C bus clock |
-| `GPIO4` | STM8 `SWIM` (`PD1`, Header Pin 5) | Kept `INPUT` / Hi-Z until SWIM flasher is implemented |
-| `GPIO3` | STM8 `NRST` (Header Pin 6) | Kept `INPUT` / Hi-Z until SWIM flasher is implemented |
+| `GPIO7` | `MPU-6050` `INT` | Data-ready interrupt (active, `WHO=0x68`, `200 Hz` fusion) |
+| `GPIO6` | I²C `SDA` | All-blue `128×32` `SSD1306` OLED (`0x3C`, `flip=1`) + `MPU-6050` (`0x68`, onboard `2.2 kΩ` pull-ups) |
+| `GPIO5` | I²C `SCL` | Shared I²C bus clock (`400 kHz`) |
+| `GPIO4` | STM8 `SWIM` (`PD1`, Header Pin 5) | Onboard SWIM flasher + `680 Ω` pull-up; Hi-Z when idle |
+| `GPIO3` | STM8 `NRST` (Header Pin 6) | Active-low reset pulse for SWIM entry/recovery; Hi-Z when idle |
 | `GPIO0` | `2S Vbat` (`ADC1_CH0`) | `20 kΩ` (high, switched 2S+) / `6.8 kΩ` (low, GND) → `8.4 V = 2.13 V` (`3S`-safe) |
 | `GPIO2` | Unused | Strapping pin (leave free so boot is never pulled LOW) |
 | `GPIO8` / `GPIO9` | Onboard LED / `BOOT` | Strapping pins (leave free) |
@@ -73,3 +73,17 @@ Trade-offs captured during reverse engineering for converting the Traxxas TQi (`
   - Run a coarse **2.4 GHz RSSI energy scanner** (`1 MHz` steps, read `RSSI_ADR` `0x13`).
   - Be driven directly over `3.3 V` SPI by an `ESP32-C3` / `RP2040` if wired across.
 - *(Note: the separate **Traxxas Link `#6511` `CC2640`** module **is** native BLE and can talk wirelessly to an `ESP32-C3` or PC/phone.)*
+
+## Silicon-Verified Hardware & Firmware Findings
+All items below were verified directly on the live `XVE-SA10044` (`STM8S207S8T6C`) + `ESP32-C3 SuperMini` hardware:
+
+- **STM8S207S8 `TIM2` register offsets:** No 2-byte reserved gap on this silicon — `EGR=0x5304`, `CNTRH/CNTRL=0x530A/0B`, `PSCR=0x530C`, `ARRH/ARRL=0x530D/0E`. (Older ST header offsets hung `delay_us()`.)
+- **STM8 `UART3_RX` ISR (`IRQ 21`):** Polling `UART3_RX` at `1 Mbit/s` overran during the `22.8 µs` frame-build gap. Switching to an `IRQ 21` RX ring buffer (64 B) yields **`6,932 Hz`** sustained telemetry (`~83%` of wire max) with **`0` CRC errors / `0` drops**.
+- **STM8 `SWIM` flasher (`GPIO4`/`GPIO3` + `680 Ω` pull-up):** `DM_CSR2.STALL` (`0x08`) persists across `NRST` while `SWIM_DM` is active. `exitSwimAndReset()` explicitly clears `DM_CSR2=0x00` and `SWIM_CSR=0x80` (and hot-attaches after `NRST` on flash) so the STM8 auto-resumes cleanly. USB-CDC writes are paced at `64 B / 12 ms`.
+- **Traxxas `CYRF6936` RF priority:** `cyrf_ok=1` (`FRAMING_CFG==0xA5`), real 6-byte `MFG_ID` cached in EEPROM `0x4000..0x4006`. `tdiv=80` keeps RF timing priority while the ESP32 uses a `350 ms` display freshness window only for `CYRF` (`ELRS/CRSF` keeps strict `50 ms` No-Pulses failsafe).
+- **ESP32-C3 Wi-Fi STA + AP fallback:** `WiFi.mode()` must run before `_server.begin()` (avoids lwIP `Invalid mbox`). `WiFi.setSleep(false)` + `esp_wifi_set_ps(WIFI_PS_NONE)` dropped STA ping from `~350 ms` → `10–27 ms`. Serving gzipped HTML (`web_ui_html_gz.h`, `~16.6 KB`) loads the full WebUI in `~0.27 s`. `WiFi.config()` + `WiFi.setHostname()` before `WiFi.mode(WIFI_STA)` plus `esp_netif_set_hostname()` ensures DHCP Option 12 advertises `tqi` on every boot.
+- **Wi-Fi OTA & Remote CLI:** `POST /api/fw/esp` updates ESP32-C3 app flash over Wi-Fi in `~12 s` while preserving LittleFS (`models`, `cal`, `Wi-Fi`, `IMU`). `POST /api/cli` exposes instant debug commands (`stats`, `crsf`, `crsf wifi`, `mpu`, `bat`, `status`, `info`, `models`, `rf`, `ip`, `wifi`, `oled`, `cal`).
+- **All-blue `128×32` `SSD1306` OLED (`0x3C`, `flip=1`):** Mounted upside down (hardware `0xA0`/`0xC0`), no yellow band. Screens cycle via `MENU`: `HOME → STICKS → TELEM (5 CRSF sub-pages / Traxxas bind) → MODELS → SYS (IP, RSSI, STM8 Hz, SET*:IMU0)`. `MENU`/`SET` are reserved exclusively for OLED UI (removed from mixer enums).
+- **`MPU-6050` (`0x68`, `WHO=0x68`, `INT=GPIO7`):** `200 Hz` complementary gravity-vector filter + drift-free DJI-style world-Z yaw rate. Verified right-handed radio axis map: **`(+Y, -Z, -X)`** (`fwd=+2`, `right=-3`, `up=-1`), `+roll = tilted RIGHT`. Tuning sliders & axis remap live in **Inputs → Motion Controller**.
+- **DJI MC3 70/30 trigger & Arm Guard:** Per-model `mc3_rev_db`, `mc3_turn_db`, `mc3_fwd_db` shape `MC3_FWD` and the `TRG ENGAGED` gate (light pull unlocks turning while hovering; further pull ramps forward; push forward = full-strength reverse; `ST` wheel = altitude, no strafe). Per-model `arm_guard` (default ON for `ELRS Quad`) holds `SW` LOW and flashes `ARM BLK!` until `ROCKER` is cycled OFF once.
+- **ELRS Wi-Fi CRSF trigger:** Non-blocking `0x28` (`DEVICE_PING`) → `0x29` (`field_count`) → `0x2C`/`0x2B` parameter scan → `0x2D` (`WRITE` `0x01`/`0x04`) finds and executes the module's `"WiFi"` command without hardcoding a version-specific parameter index. `BOOT` pin on the ELRS module does not need to be wired.

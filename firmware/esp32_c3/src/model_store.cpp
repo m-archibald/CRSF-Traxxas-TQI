@@ -142,6 +142,7 @@ void ModelStore::initEmptyModel(ModelConfig &m, uint8_t idx) {
     m.mc3_rev_db      = 8;           // 8% reverse deadband / turn-gate threshold
     m.mc3_turn_db     = 5;           // 5% light pull opens TRG turn/look-around gate
     m.mc3_fwd_db      = 25;          // 25% pull before forward speed ramps 0->100%
+    m.arm_guard       = 0;           // enabled by default on ELRS Quad
     m.mix_count       = 0;
     for (uint8_t c = 0; c < NUM_OUTPUT_CH; ++c) {
         m.subtrim[c] = 0;
@@ -183,6 +184,7 @@ void ModelStore::resetAllDefaults() {
         initEmptyModel(_cfg.models[i], i);
     }
     _thr_mode = THR_MODE_UNKNOWN;
+    _arm_guard_locked = true;
 }
 
 size_t ModelStore::fsUsedBytes() const {
@@ -259,8 +261,10 @@ bool ModelStore::loadRadio() {
     }
     if (getIntIn(s, "imu_nroll", 0, end, v))     _cfg.mpu.neutral_roll_deg  = v * 0.1f;
     if (getIntIn(s, "imu_npitch", 0, end, v))    _cfg.mpu.neutral_pitch_deg = v * 0.1f;
-    if (getIntIn(s, "imu_tilt_full", 0, end, v) && v >= 10 && v <= 90) _cfg.mpu.tilt_full_deg = static_cast<float>(v);
-    if (getIntIn(s, "imu_yaw_full", 0, end, v) && v >= 20 && v <= 400) _cfg.mpu.yaw_full_dps  = static_cast<float>(v);
+    if (getIntIn(s, "imu_tilt_full", 0, end, v) && v >= 10 && v <= 90)  _cfg.mpu.tilt_full_deg     = static_cast<float>(v);
+    if (getIntIn(s, "imu_tilt_db", 0, end, v) && v >= 0 && v <= 150)    _cfg.mpu.tilt_deadband_deg = v * 0.1f;
+    if (getIntIn(s, "imu_yaw_full", 0, end, v) && v >= 20 && v <= 400)  _cfg.mpu.yaw_full_dps      = static_cast<float>(v);
+    if (getIntIn(s, "imu_yaw_db", 0, end, v) && v >= 0 && v <= 50)      _cfg.mpu.yaw_deadband_dps  = static_cast<float>(v);
     for (uint8_t i = 0; i < NUM_ANALOG_IN; ++i) {
         char key[8];
         snprintf(key, sizeof(key), "cal%u", i);
@@ -302,6 +306,7 @@ bool ModelStore::loadModel(uint8_t idx) {
     if (getIntIn(s, "mc3_turn", 0, end, v))  m.mc3_turn_db = static_cast<uint8_t>(clamp16(v, 0, 40));
     if (getIntIn(s, "mc3_fwd", 0, end, v))   m.mc3_fwd_db  = static_cast<uint8_t>(clamp16(v, 5, 70));
     if (m.mc3_fwd_db < m.mc3_turn_db)        m.mc3_fwd_db  = m.mc3_turn_db;
+    if (getIntIn(s, "arm_guard", 0, end, v)) m.arm_guard   = v ? 1 : 0;
 
     getIntArrayIn(s, "sub", 0, end, m.subtrim, NUM_OUTPUT_CH);
     getIntArrayIn(s, "min", 0, end, m.ch_min, NUM_OUTPUT_CH);
@@ -332,8 +337,10 @@ bool ModelStore::saveRadio() {
     s += static_cast<int32_t>(_cfg.mpu.gyro_bias[2] * 100.0f); s += ']';
     s += ",\"imu_nroll\":"; s += static_cast<int32_t>(_cfg.mpu.neutral_roll_deg * 10.0f);
     s += ",\"imu_npitch\":"; s += static_cast<int32_t>(_cfg.mpu.neutral_pitch_deg * 10.0f);
-    s += ",\"imu_tilt_full\":"; s += static_cast<int32_t>(_cfg.mpu.tilt_full_deg);
-    s += ",\"imu_yaw_full\":"; s += static_cast<int32_t>(_cfg.mpu.yaw_full_dps);
+    s += ",\"imu_tilt_full\":"; s += static_cast<int32_t>(_cfg.mpu.tilt_full_deg + 0.5f);
+    s += ",\"imu_tilt_db\":"; s += static_cast<int32_t>(_cfg.mpu.tilt_deadband_deg * 10.0f + 0.5f);
+    s += ",\"imu_yaw_full\":"; s += static_cast<int32_t>(_cfg.mpu.yaw_full_dps + 0.5f);
+    s += ",\"imu_yaw_db\":"; s += static_cast<int32_t>(_cfg.mpu.yaw_deadband_dps + 0.5f);
     for (uint8_t i = 0; i < NUM_ANALOG_IN; ++i) {
         s += ",\"cal"; s += i; s += "\":[";
         s += _cfg.cal[i].min_raw; s += ',';
@@ -377,6 +384,7 @@ bool ModelStore::saveModel(uint8_t idx) {
     s += ",\"mc3_rev\":"; s += m.mc3_rev_db;
     s += ",\"mc3_turn\":"; s += m.mc3_turn_db;
     s += ",\"mc3_fwd\":"; s += m.mc3_fwd_db;
+    s += ",\"arm_guard\":"; s += m.arm_guard;
     s += ",\"sub\":[";
     for (uint8_t k = 0; k < NUM_OUTPUT_CH; ++k) { if (k) s += ','; s += m.subtrim[k]; }
     s += "],\"min\":[";
@@ -487,6 +495,7 @@ void ModelStore::seedDefaultModels() {
         m.crsf_baud_idx   = 2;   // 921600 baud
         m.crsf_rate_hz    = 500; // 500 Hz
         m.crsf_phase_lock = 1;
+        m.arm_guard       = 1;   // block arming if ROCKER is ON at boot/switch
         setMixLine(m, 0, SRC_MPU_X,  35, 0, 25, OP_ADD, GATE_TRG_ENG, "CoordBank");
         setMixLine(m, 1, SRC_MC3_FWD,100, 0, 20, OP_ADD, GATE_ALWAYS,  "MC3Speed");
         setMixLine(m, 2, SRC_ST,    100, 0, 25, OP_ADD, GATE_ALWAYS,  "Altitude");
@@ -498,6 +507,7 @@ void ModelStore::seedDefaultModels() {
     }
 
     _cfg.active_model = 0;
+    _arm_guard_locked = true;
 }
 
 void ModelStore::begin() {
@@ -559,6 +569,9 @@ bool ModelStore::duplicateModel(uint8_t src_idx, uint8_t dst_idx) {
 
 bool ModelStore::setActiveModel(uint8_t idx) {
     if (idx >= MAX_MODELS) return false;
+    if (idx != _cfg.active_model) {
+        _arm_guard_locked = true;
+    }
     _cfg.active_model = idx;
     return true;
 }
@@ -723,7 +736,16 @@ void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out, con
     out.src_norm[SRC_TH]   = mapThrottle(in.throttle, fresh, thr_safe);
     out.src_norm[SRC_TR]   = fresh ? mapLinear(in.steering_trim, _cfg.cal[2]) : 0;
     out.src_norm[SRC_FN]   = fresh ? mapLinear(in.function_knob, _cfg.cal[3]) : 0;
-    out.src_norm[SRC_SW]   = (fresh && in.rocker) ? 1000 : -1000;
+    bool arm_blocked = false;
+    if (fresh && m.used && m.arm_guard && _arm_guard_locked) {
+        if (!in.rocker) {
+            _arm_guard_locked = false;
+        } else {
+            arm_blocked = true;
+        }
+    }
+    out.src_norm[SRC_SW]   = (fresh && in.rocker && !arm_blocked) ? 1000 : -1000;
+    out.arm_blocked        = arm_blocked;
     out.src_norm[SRC_MAX]  = 1000;
     // Live fused MPU-6050 DJI-style motion controller sources:
     //   [0]=ROLL, [1]=PITCH, [2]=YAW_RATE (world-Z gravity-aligned), [3..5]=GX/GY/GZ

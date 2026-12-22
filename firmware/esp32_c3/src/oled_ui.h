@@ -94,6 +94,11 @@ struct OledState {
 
     // Wi-Fi status
     uint8_t  wifi_sta;      // 0=AP, 1=STA connected, 2=connecting, 3=AP fallback
+    int8_t   wifi_rssi;     // dBm when STA connected
+    char     wifi_ip[16];   // e.g. "10.1.0.106" or "10.0.0.1"
+
+    // Safety guard
+    uint8_t  arm_blocked;   // 1 = ROCKER was ON at boot / model switch
 };
 
 enum OledScreen : uint8_t {
@@ -101,6 +106,7 @@ enum OledScreen : uint8_t {
     OLED_SCR_STICKS,
     OLED_SCR_TELEM,
     OLED_SCR_MODELS,
+    OLED_SCR_SYS,
     OLED_SCR_COUNT
 };
 
@@ -126,7 +132,9 @@ public:
     // Process button edges (MENU/SET short & long) and render framebuffer.
     // Returns model index (0..7) in *selected_model if user loaded a model, else -1.
     // Sets *bind_toggle=true if user long-pressed SET on the Traxxas RF telemetry screen.
-    void update(const OledState &st, int8_t *selected_model = nullptr, bool *bind_toggle = nullptr);
+    // Sets *imu_neutral_req=true if user long-pressed SET on the SYS screen.
+    void update(const OledState &st, int8_t *selected_model = nullptr,
+                bool *bind_toggle = nullptr, bool *imu_neutral_req = nullptr);
 
     void setScreen(uint8_t scr);
     void setTelemPage(uint8_t tp);
@@ -143,7 +151,7 @@ private:
         uint32_t down_ms   = 0;
     };
 
-    void handleButtons(const OledState &st, int8_t *selected_model, bool *bind_toggle);
+    void handleButtons(const OledState &st, int8_t *selected_model, bool *bind_toggle, bool *imu_neutral_req);
     void pollBtn(BtnTracker &b, uint8_t raw, uint32_t now, bool &short_ev, bool &long_ev);
 
     // Primitives (page-major SSD1306 format)
@@ -170,6 +178,7 @@ private:
     void renderSticks(const OledState &st);
     void renderTelem(const OledState &st);
     void renderModels(const OledState &st);
+    void renderSys(const OledState &st);
     void renderLowBat(const OledState &st);
 
     uint8_t    _fb[FB_SIZE]{};
@@ -180,6 +189,7 @@ private:
     uint8_t    _scroll       = 0;
     bool       _alert_showing = false;
     uint32_t   _snooze_until_ms = 0;
+    uint32_t   _imu_zero_until_ms = 0;
     BtnTracker _menu_btn{};
     BtnTracker _set_btn{};
 };

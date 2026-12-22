@@ -95,6 +95,7 @@ struct ModelConfig {
     uint8_t  mc3_rev_db;             // % reverse push threshold (default 8)
     uint8_t  mc3_turn_db;            // % light pull threshold to unlock TRG gate (default 5)
     uint8_t  mc3_fwd_db;             // % forward pull threshold before pitch ramps (default 25)
+    uint8_t  arm_guard;              // 1 = block ROCKER ON at boot / model switch until cycled OFF
     uint8_t  mix_count;
     MixLine  mixes[MAX_MIXES];
     int16_t  subtrim[NUM_OUTPUT_CH]; // -250..+250 us
@@ -137,6 +138,7 @@ struct MixerOutputs {
     bool    thr_safe;
     bool    failsafe;
     bool    tx_suppress;            // true when !fresh (No Pulses -> RX failsafe)
+    bool    arm_blocked;            // true when arm_guard is holding ROCKER off
     bool    uses_mpu;               // true if active model references SRC_MPU_*
 };
 
@@ -169,6 +171,7 @@ public:
     const ModelConfig &activeModel() const { return _cfg.models[_cfg.active_model]; }
     uint8_t activeIndex() const { return _cfg.active_model; }
     bool setActiveModel(uint8_t idx);
+    void rearmArmGuard() { _arm_guard_locked = true; }
 
     uint8_t detectedThrMode() const { return _thr_mode; }
     void rearmThrottleDetect() { _thr_mode = THR_MODE_UNKNOWN; }
@@ -185,6 +188,7 @@ private:
     bool loadModel(uint8_t idx);
 
     RadioConfig _cfg;
-    uint8_t     _thr_mode = THR_MODE_UNKNOWN;
-    bool        _fs_ok    = false;
+    uint8_t     _thr_mode         = THR_MODE_UNKNOWN;
+    bool        _arm_guard_locked = true;
+    bool        _fs_ok            = false;
 };

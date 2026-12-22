@@ -294,6 +294,8 @@ void TqiWebUi::registerRoutes() {
     _server.on("/api/hw/cfg", HTTP_POST, [this]() { handleHwCfg(); });
     _server.on("/api/imu/cal", HTTP_POST, [this]() { handleImuCal(); });
     _server.on("/api/imu/neutral", HTTP_POST, [this]() { handleImuNeutral(); });
+    _server.on("/api/imu/cfg", HTTP_POST, [this]() { handleImuCfg(); });
+    _server.on("/api/elrs/wifi", HTTP_POST, [this]() { handleElrsWifi(); });
     _server.on("/api/cli", HTTP_POST, [this]() { handleCli(); });
     _server.on("/api/boot", HTTP_POST, [this]() { handleBoot(); });
     _server.on("/api/swim/probe", HTTP_POST, [this]() { handleSwimProbe(); });
@@ -334,17 +336,17 @@ void TqiWebUi::handleGetState() {
     wip_s = wip_buf;
     const int32_t wrssi = (_wifi_state == WIFI_STATE_STA_OK) ? WiFi.RSSI() : 0;
 
-    char buf[1600];
+    char buf[1850];
     int n = snprintf(buf, sizeof(buf),
         "{\"fresh\":%s,\"hb\":%s,\"hz\":%.1f,\"ok\":%lu,\"drops\":%lu,\"crc\":%lu,"
-        "\"raw\":[%u,%u,%u,%u],\"btns\":[%d,%d,%d],\"max_ch\":%u,\"th_norm\":%d,"
+        "\"raw\":[%u,%u,%u,%u],\"btns\":[%d,%d,%d],\"max_ch\":%u,\"th_norm\":%d,\"arm_blk\":%s,"
         "\"ch_norm\":[",
         _uart.isFresh() ? "true" : "false",
         in.stm_link_ok ? "true" : "false",
         st.telem_hz, st.frames_ok, st.seq_drops, st.crc_errors,
         in.steering, in.throttle, in.steering_trim, in.function_knob,
         in.rocker ? 1 : 0, in.menu ? 1 : 0, in.set ? 1 : 0,
-        _out.max_ch, _out.src_norm[SRC_TH]);
+        _out.max_ch, _out.src_norm[SRC_TH], _out.arm_blocked ? "true" : "false");
     for (uint8_t c = 0; c < NUM_OUTPUT_CH; ++c) {
         n += snprintf(buf + n, sizeof(buf) - n, "%s%d", c ? "," : "", _out.ch_norm[c]);
     }
@@ -366,7 +368,7 @@ void TqiWebUi::handleGetState() {
         "\"sync_q\":%u,\"sync_ok\":%lu,\"sync_err\":%lu,"
         "\"crsf\":%s,\"crsf_baud\":%lu,\"crsf_rate\":%u,\"crsf_sync\":%s,"
         "\"crsf_int\":%lu,\"crsf_off\":%ld,\"crsf_sup\":%s,\"crsf_tx\":%lu,"
-        "\"crsf_rx\":%lu,\"crsf_link\":%s,\"crsf_lq\":%u,\"crsf_rssi\":%u,\"crsf_snr\":%d,\"crsf_dl_lq\":%u,\"crsf_pwr\":%u,"
+        "\"crsf_rx\":%lu,\"crsf_link\":%s,\"crsf_lq\":%u,\"crsf_rssi\":%u,\"crsf_snr\":%d,\"crsf_dl_lq\":%u,\"crsf_pwr\":%u,\"elrs_wifi\":\"%s\","
         "\"vb_ok\":%s,\"vb_dv\":%u,\"vb_da\":%u,\"vb_mah\":%lu,\"vb_pct\":%u,"
         "\"gps_ok\":%s,\"gps_lat\":%ld,\"gps_lon\":%ld,\"gps_spd\":%u,\"gps_hdg\":%u,\"gps_alt\":%d,\"gps_sat\":%u,"
         "\"att_ok\":%s,\"att_r\":%d,\"att_p\":%d,\"att_y\":%d,\"fm\":\"%s\",\"vario\":%d}",
@@ -409,6 +411,7 @@ void TqiWebUi::handleGetState() {
         cs.link.valid ? cs.link.uplink_snr : 0,
         cs.link.valid ? cs.link.downlink_lq : 0,
         cs.link.valid ? CrsfTx::txPowerMw(cs.link.tx_power) : 0,
+        _crsf.elrsWifiStatusText(),
         cs.batt.valid ? "true" : "false", cs.batt.voltage_dv, cs.batt.current_da,
         static_cast<unsigned long>(cs.batt.capacity_mah), cs.batt.remaining_pct,
         cs.gps.valid ? "true" : "false", static_cast<long>(cs.gps.lat_e7), static_cast<long>(cs.gps.lon_e7),
@@ -433,6 +436,13 @@ void TqiWebUi::handleGetConfig() {
     s += ",\"vbat_scale\":"; s += c.vbat_scale_pm;
     s += ",\"oled_h\":"; s += c.oled_height;
     s += ",\"oled_flip\":"; s += c.oled_flip;
+    s += ",\"imu_axes\":["; s += c.mpu.axis_fwd; s += ','; s += c.mpu.axis_right; s += ','; s += c.mpu.axis_up; s += ']';
+    s += ",\"imu_nroll\":"; s += String(c.mpu.neutral_roll_deg, 1);
+    s += ",\"imu_npitch\":"; s += String(c.mpu.neutral_pitch_deg, 1);
+    s += ",\"imu_tilt_full\":"; s += static_cast<int32_t>(c.mpu.tilt_full_deg + 0.5f);
+    s += ",\"imu_tilt_db\":"; s += String(c.mpu.tilt_deadband_deg, 1);
+    s += ",\"imu_yaw_full\":"; s += static_cast<int32_t>(c.mpu.yaw_full_dps + 0.5f);
+    s += ",\"imu_yaw_db\":"; s += static_cast<int32_t>(c.mpu.yaw_deadband_dps + 0.5f);
     s += ",\"thr_cal\":{\"fwd\":"; s += c.thr_cal.full_fwd;
     s += ",\"rev\":"; s += c.thr_cal.full_rev;
     s += ",\"m50\":"; s += c.thr_cal.mid_50_50;
@@ -453,6 +463,7 @@ void TqiWebUi::handleGetConfig() {
         s += ",\"mc3_rev\":"; s += m.mc3_rev_db;
         s += ",\"mc3_turn\":"; s += m.mc3_turn_db;
         s += ",\"mc3_fwd\":"; s += m.mc3_fwd_db;
+        s += ",\"arm_guard\":"; s += m.arm_guard;
         s += ",\"sub\":[";
         for (uint8_t k = 0; k < NUM_OUTPUT_CH; ++k) { if (k) s += ','; s += m.subtrim[k]; }
         s += "],\"min\":[";
@@ -549,6 +560,7 @@ void TqiWebUi::handleModelReset() {
 void TqiWebUi::handleModelModule() {
     String body = _server.arg("plain");
     int32_t mod = 0, subproto = 0, rxnum = 0, tdiv = 80, crsf_baud = 1, crsf_rate = 250, crsf_lock = 1;
+    int32_t arm_guard = _store.activeModel().arm_guard;
     if (!jsonGetInt(body, "mod", mod) || mod < 0 || mod > MOD_ELRS_MLRS) {
         return sendJsonErr(400, "Bad module");
     }
@@ -558,6 +570,7 @@ void TqiWebUi::handleModelModule() {
     jsonGetInt(body, "crsf_baud", crsf_baud);
     jsonGetInt(body, "crsf_rate", crsf_rate);
     jsonGetInt(body, "crsf_lock", crsf_lock);
+    jsonGetInt(body, "arm_guard", arm_guard);
     if (subproto < 0 || subproto > 2) subproto = 0;
     if (rxnum < 0 || rxnum > 15) rxnum = 0;
     if (tdiv < 1) tdiv = 1;
@@ -567,6 +580,7 @@ void TqiWebUi::handleModelModule() {
     if (crsf_rate > 1000) crsf_rate = 1000;
 
     auto &m = _store.activeModel();
+    const uint8_t prev_guard = m.arm_guard;
     m.used            = 1;
     if (m.name[0] == '\0') snprintf(m.name, MODEL_NAME_LEN, "Model %u", _store.activeIndex() + 1);
     m.module_type     = static_cast<uint8_t>(mod);
@@ -576,6 +590,8 @@ void TqiWebUi::handleModelModule() {
     m.crsf_baud_idx   = static_cast<uint8_t>(crsf_baud);
     m.crsf_rate_hz    = static_cast<uint16_t>(crsf_rate);
     m.crsf_phase_lock = crsf_lock ? 1 : 0;
+    m.arm_guard       = arm_guard ? 1 : 0;
+    if (!prev_guard && m.arm_guard) _store.rearmArmGuard();
     _store.saveModel(_store.activeIndex());
     _store.syncToStm8(_uart);
     if (m.module_type == MOD_ELRS_MLRS) {
@@ -778,6 +794,35 @@ void TqiWebUi::handleImuNeutral() {
     _store.cfg().mpu.neutral_pitch_deg = _mpu->reading().pitch_deg;
     _store.saveRadio();
     sendJsonOk();
+}
+
+void TqiWebUi::handleImuCfg() {
+    String body = _server.arg("plain");
+    auto &mp = _store.cfg().mpu;
+    int32_t v = 0;
+    if (jsonGetInt(body, "tilt_full", v) && v >= 10 && v <= 90)  mp.tilt_full_deg = static_cast<float>(v);
+    if (jsonGetInt(body, "yaw_full", v) && v >= 20 && v <= 400)  mp.yaw_full_dps  = static_cast<float>(v);
+    if (jsonGetInt(body, "yaw_db", v) && v >= 0 && v <= 50)      mp.yaw_deadband_dps = static_cast<float>(v);
+    int p_tdb = findKey(body, "tilt_db");
+    if (p_tdb >= 0) {
+        double fv = strtod(body.c_str() + p_tdb, nullptr);
+        if (fv >= 0.0 && fv <= 15.0) mp.tilt_deadband_deg = static_cast<float>(fv);
+    }
+    if (jsonGetInt(body, "ax_f", v) && v >= -3 && v <= 3 && v != 0) mp.axis_fwd   = static_cast<int8_t>(v);
+    if (jsonGetInt(body, "ax_r", v) && v >= -3 && v <= 3 && v != 0) mp.axis_right = static_cast<int8_t>(v);
+    if (jsonGetInt(body, "ax_u", v) && v >= -3 && v <= 3 && v != 0) mp.axis_up    = static_cast<int8_t>(v);
+    _store.saveRadio();
+    sendJsonOk();
+}
+
+void TqiWebUi::handleElrsWifi() {
+    const auto st = _crsf.requestElrsWifi();
+    char buf[160];
+    snprintf(buf, sizeof(buf), "{\"ok\":%s,\"state\":%u,\"msg\":\"%s\"}",
+             (st == CrsfTx::ELRS_WIFI_INACTIVE) ? "false" : "true",
+             static_cast<unsigned>(st),
+             _crsf.elrsWifiStatusText());
+    _server.send((st == CrsfTx::ELRS_WIFI_INACTIVE) ? 409 : 200, "application/json", buf);
 }
 
 void TqiWebUi::handleWifiSta() {

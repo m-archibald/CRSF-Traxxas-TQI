@@ -23,8 +23,17 @@ namespace CrsfProto {
     static constexpr uint8_t TYPE_RC_CHANNELS = 0x16;
     static constexpr uint8_t TYPE_ATTITUDE    = 0x1E;
     static constexpr uint8_t TYPE_FLIGHT_MODE = 0x21;
+    static constexpr uint8_t TYPE_DEVICE_PING = 0x28;
+    static constexpr uint8_t TYPE_DEVICE_INFO = 0x29;
+    static constexpr uint8_t TYPE_PARAM_ENTRY = 0x2B;
+    static constexpr uint8_t TYPE_PARAM_READ  = 0x2C;
+    static constexpr uint8_t TYPE_PARAM_WRITE = 0x2D;
     static constexpr uint8_t TYPE_RADIO_ID    = 0x3A;
     static constexpr uint8_t SUBCMD_TIMING    = 0x10; // OPENTX_SYNC / CRSFShot
+    static constexpr uint8_t PARAM_TYPE_CMD   = 0x0D; // CRSF command field
+    static constexpr uint8_t CMD_CLICK        = 0x01; // ELRS command start
+    static constexpr uint8_t CMD_STATUS_CFM   = 0x03; // Confirmation needed
+    static constexpr uint8_t CMD_CONFIRM      = 0x04; // Confirm execution
 
     static constexpr uint8_t RC_FRAME_LEN     = 26;   // [0xEE, 24, 0x16, 22B payload, CRC8]
     static constexpr uint8_t RC_PAYLOAD_LEN   = 22;   // 16 x 11-bit channels LSB-first
@@ -138,11 +147,32 @@ public:
 
     void update(const MixerOutputs &out);
 
+    // Non-blocking CRSF extended-frame discovery to trigger ELRS "Enable WiFi"
+    // via 0x28 (DEVICE_PING) -> 0x29 (field_count) -> 0x2C/0x2B scan -> 0x2D (WRITE).
+    enum ElrsWifiState : uint8_t {
+        ELRS_WIFI_IDLE = 0,
+        ELRS_WIFI_PINGING,
+        ELRS_WIFI_SCANNING,
+        ELRS_WIFI_TRIGGERING,
+        ELRS_WIFI_SENT,
+        ELRS_WIFI_NOT_FOUND,
+        ELRS_WIFI_TIMEOUT,
+        ELRS_WIFI_INACTIVE,
+    };
+    ElrsWifiState requestElrsWifi();
+    ElrsWifiState elrsWifiState() const { return _wifi_state; }
+    const char   *elrsWifiStatusText() const;
+
     bool isActive() const { return _stats.active; }
     const CrsfStats &stats() const { return _stats; }
 
 private:
     void sendRcFrame(const MixerOutputs &out);
+    void sendExtFrame(uint8_t type, uint8_t dest, uint8_t orig, const uint8_t *payload, uint8_t pay_len);
+    void sendDevicePing();
+    void sendParamRead(uint8_t param_idx, uint8_t chunk = 0);
+    void sendParamWriteU8(uint8_t param_idx, uint8_t val);
+    void tickElrsWifi(uint32_t now_ms);
     void pollRx();
     void handleRxFrame(const uint8_t *frame, uint8_t len);
 
@@ -153,6 +183,13 @@ private:
     uint32_t _next_tx_us    = 0;
     uint32_t _last_sync_ms  = 0;
     int32_t  _pending_adj_us = 0;
+
+    ElrsWifiState _wifi_state      = ELRS_WIFI_IDLE;
+    uint8_t       _wifi_param_cnt  = 0;
+    uint8_t       _wifi_scan_idx   = 1;
+    uint8_t       _wifi_param_idx  = 0;
+    uint32_t      _wifi_step_ms    = 0;
+    uint32_t      _wifi_tx_ms      = 0;
 
     uint8_t  _rx_buf[CrsfProto::MAX_FRAME_LEN] = {0};
     uint8_t  _rx_pos = 0;

@@ -66,6 +66,8 @@ private:
     void handleHwCfg();
     void handleImuCal();
     void handleImuNeutral();
+    void handleImuCfg();
+    void handleElrsWifi();
     void handleCli();
     void handleBoot();
     void handleSwimProbe();

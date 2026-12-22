@@ -49,6 +49,7 @@ label.chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:va
       <button onclick="setScr(1)" id="sc1">STICKS</button>
       <button onclick="setScr(2)" id="sc2">TELEM</button>
       <button onclick="setScr(3)" id="sc3">MODELS</button>
+      <button onclick="setScr(4)" id="sc4">SYS</button>
       <button onclick="setTp(0)" id="tp0">LINK</button>
       <button onclick="setTp(1)" id="tp1">HUD</button>
       <button onclick="setTp(2)" id="tp2">BATT</button>
@@ -109,6 +110,7 @@ label.chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:va
           <option value="0">UNKNOWN</option>
         </select>
         <label class="chk"><input type="checkbox" id="thrSafe" checked> Throttle Safe</label>
+        <label class="chk"><input type="checkbox" id="armBlk"> ARM BLK!</label>
         <button onclick="centerSticks()">Center</button>
       </div>
     </div>
@@ -168,7 +170,7 @@ label.chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:va
 </div>
 
 <script>
-const SCR_NAMES = ['HOME','STICKS','TELEM','MODELS'];
+const SCR_NAMES = ['HOME','STICKS','TELEM','MODELS','SYS'];
 let activeModel = 0, menuDown = false, setDown = false, rocker = false;
 let menuPulseUntil = 0, setPulseUntil = 0;
 
@@ -281,6 +283,7 @@ async function tick(){
     set: setDown,
     thr_mode: +document.getElementById('thrMode').value,
     thr_safe: document.getElementById('thrSafe').checked,
+    arm_blocked: document.getElementById('armBlk').checked,
     bat_mv: mv,
     bat_usb: document.getElementById('batUsb').checked,
     cyrf_binding: document.getElementById('cyrfBind').checked,
@@ -311,7 +314,7 @@ async function tick(){
     const tpNames = ['LINK','HUD','BATT','GPS','MODE'];
     const scrLbl = d.screen===2 ? `TELEM:${tpNames[d.telem_page||0]}` : (SCR_NAMES[d.screen]||'?');
     document.getElementById('metaPill').textContent = `128×${h} • ${d.alert?'LOW BAT ALERT':scrLbl} • M${activeModel+1}`;
-    for(let i=0;i<4;i++) document.getElementById('sc'+i).className = (!d.alert && d.screen===i) ? 'act' : '';
+    for(let i=0;i<5;i++) document.getElementById('sc'+i).className = (!d.alert && d.screen===i) ? 'act' : '';
     for(let i=0;i<5;i++) document.getElementById('tp'+i).className = (!d.alert && d.screen===2 && d.telem_page===i) ? 'act' : '';
   }catch(e){}
   setTimeout(tick, 65);

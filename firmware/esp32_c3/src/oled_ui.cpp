@@ -157,6 +157,7 @@ void OledUi::reset() {
     _scroll = 0;
     _alert_showing = false;
     _snooze_until_ms = 0;
+    _imu_zero_until_ms = 0;
     _menu_btn = {};
     _set_btn  = {};
 }
@@ -189,7 +190,8 @@ void OledUi::pollBtn(BtnTracker &b, uint8_t raw, uint32_t now, bool &short_ev, b
     }
 }
 
-void OledUi::handleButtons(const OledState &st, int8_t *selected_model, bool *bind_toggle) {
+void OledUi::handleButtons(const OledState &st, int8_t *selected_model,
+                           bool *bind_toggle, bool *imu_neutral_req) {
     bool m_short = false, m_long = false;
     bool s_short = false, s_long = false;
     pollBtn(_menu_btn, st.btn_menu, st.now_ms, m_short, m_long);
@@ -232,15 +234,22 @@ void OledUi::handleButtons(const OledState &st, int8_t *selected_model, bool *bi
         } else if (mod == 1 && s_long && bind_toggle) {
             *bind_toggle = true;
         }
+    } else if (_screen == OLED_SCR_SYS) {
+        if (s_long && imu_neutral_req) {
+            *imu_neutral_req = true;
+            _imu_zero_until_ms = st.now_ms + 1200;
+        }
     }
 }
 
-void OledUi::update(const OledState &st, int8_t *selected_model, bool *bind_toggle) {
+void OledUi::update(const OledState &st, int8_t *selected_model,
+                    bool *bind_toggle, bool *imu_neutral_req) {
     if (selected_model) *selected_model = -1;
     if (bind_toggle) *bind_toggle = false;
+    if (imu_neutral_req) *imu_neutral_req = false;
     _h = (st.height >= 64) ? 64 : 32;
 
-    handleButtons(st, selected_model, bind_toggle);
+    handleButtons(st, selected_model, bind_toggle, imu_neutral_req);
     clear();
 
     if (_alert_showing) {
@@ -253,6 +262,7 @@ void OledUi::update(const OledState &st, int8_t *selected_model, bool *bind_togg
         case OLED_SCR_STICKS: renderSticks(st); break;
         case OLED_SCR_TELEM:  renderTelem(st);  break;
         case OLED_SCR_MODELS: renderModels(st); break;
+        case OLED_SCR_SYS:    renderSys(st);    break;
         default:              renderHome(st);   break;
     }
 }
@@ -466,13 +476,19 @@ void OledUi::renderHome(const OledState &st) {
         snprintf(modbuf, sizeof(modbuf), "%s", modShort(m));
         drawText(1, 24, modbuf, true);
 
-        // Throttle 50/50 vs 70/30 vs LOCK badge
-        const char *tstr = !st.thr_safe ? "LOCK!" : (st.thr_mode == 2 ? "70/30" : (st.thr_mode == 1 ? "50/50" : "UNK"));
-        if (!st.thr_safe) {
-            fillRect(30, 23, 33, 9, true);
-            drawText(32, 24, tstr, false);
+        // ARM BLK! or Throttle 50/50 vs 70/30 vs LOCK badge
+        if (st.arm_blocked) {
+            const bool blink = ((st.now_ms / 300) & 1) != 0;
+            if (blink) fillRect(29, 23, 51, 9, true);
+            drawText(31, 24, "ARM BLK!", !blink);
         } else {
-            drawText(32, 24, tstr, true);
+            const char *tstr = !st.thr_safe ? "LOCK!" : (st.thr_mode == 2 ? "70/30" : (st.thr_mode == 1 ? "50/50" : "UNK"));
+            if (!st.thr_safe) {
+                fillRect(30, 23, 33, 9, true);
+                drawText(32, 24, tstr, false);
+            } else {
+                drawText(32, 24, tstr, true);
+            }
         }
 
         // Right telemetry badge
@@ -515,12 +531,18 @@ void OledUi::renderHome(const OledState &st) {
 
     hline(0, 54, WIDTH, true);
     drawText(1, 56, modShort(m), true);
-    const char *tstr = !st.thr_safe ? "LOCK!" : (st.thr_mode == 2 ? "70/30" : (st.thr_mode == 1 ? "50/50" : "UNK"));
-    if (!st.thr_safe) {
-        fillRect(32, 55, 34, 9, true);
-        drawText(34, 56, tstr, false);
+    if (st.arm_blocked) {
+        const bool blink = ((st.now_ms / 300) & 1) != 0;
+        if (blink) fillRect(30, 55, 51, 9, true);
+        drawText(32, 56, "ARM BLK!", !blink);
     } else {
-        drawText(34, 56, tstr, true);
+        const char *tstr = !st.thr_safe ? "LOCK!" : (st.thr_mode == 2 ? "70/30" : (st.thr_mode == 1 ? "50/50" : "UNK"));
+        if (!st.thr_safe) {
+            fillRect(32, 55, 34, 9, true);
+            drawText(34, 56, tstr, false);
+        } else {
+            drawText(34, 56, tstr, true);
+        }
     }
     char rbuf[16];
     if (m.module_type == 2 && st.crsf_active) {
@@ -848,6 +870,63 @@ void OledUi::renderModels(const OledState &st) {
     }
 }
 
+/* ── Screen 4: SYS (IP / Wi-Fi / STM8 / Quick IMU Neutral) ──────────────── */
+void OledUi::renderSys(const OledState &st) {
+    renderHeader(st, "SYS");
+    const bool zero_flash = (_imu_zero_until_ms != 0) &&
+                            (static_cast<int32_t>(st.now_ms - _imu_zero_until_ms) < 0);
+    const char *wtag = (st.wifi_sta == 1) ? "STA"
+                     : (st.wifi_sta == 2) ? "..."
+                     : (st.wifi_sta == 3) ? "FB" : "AP";
+    const char *ip_str = st.wifi_ip[0] ? st.wifi_ip : "10.0.0.1";
+    char b[28];
+
+    if (_h == 32) {
+        if (zero_flash) {
+            fillRect(0, 10, WIDTH, 21, true);
+            drawText(28, 17, "IMU ZEROED!", false);
+            return;
+        }
+        drawText(2, 11, ip_str, true, 16);
+        drawTextRight(126, 11, wtag, true);
+        if (st.fresh) {
+            snprintf(b, sizeof(b), "STM %u.%uk", st.telem_hz / 1000, (st.telem_hz % 1000) / 100);
+        } else {
+            snprintf(b, sizeof(b), "STM --");
+        }
+        drawText(2, 22, b, true);
+        drawTextRight(126, 22, "SET*:IMU0", true);
+        return;
+    }
+
+    // 128x64 layout
+    snprintf(b, sizeof(b), "IP: %s", ip_str);
+    drawText(2, 11, b, true);
+    if (st.wifi_sta == 1) {
+        snprintf(b, sizeof(b), "WIFI: STA %ddBm", st.wifi_rssi);
+    } else {
+        snprintf(b, sizeof(b), "WIFI: %s",
+                 st.wifi_sta == 2 ? "CONNECTING" : (st.wifi_sta == 3 ? "AP FALLBACK" : "AP MODE"));
+    }
+    drawText(2, 22, b, true);
+    if (st.bat_usb) {
+        snprintf(b, sizeof(b), "BAT: USB ONLY");
+    } else {
+        snprintf(b, sizeof(b), "BAT: %u.%02uV (%u%%)",
+                 st.bat_mv / 1000, (st.bat_mv % 1000) / 10, st.bat_pct);
+    }
+    drawText(2, 33, b, true);
+    snprintf(b, sizeof(b), "STM8: %uHz %s", st.telem_hz, st.fresh ? "OK" : "ERR");
+    drawText(2, 44, b, true);
+    if (zero_flash) {
+        fillRect(0, 54, WIDTH, 10, true);
+        drawText(10, 55, "IMU NEUTRAL SAVED!", false);
+    } else {
+        hline(0, 53, WIDTH, true);
+        drawText(10, 55, "SET*: CAPTURE IMU0", true);
+    }
+}
+
 /* ── Overlay: Full-Screen Flashing LOW BATTERY Warning ──────────────────── */
 void OledUi::renderLowBat(const OledState &st) {
     const bool blink = ((st.now_ms / 350) & 1) != 0;
@@ -903,16 +982,19 @@ void sim_set_screen(uint8_t scr) {
 void sim_set_telem_page(uint8_t tp) {
     g_sim_ui.setTelemPage(tp);
 }
-int sim_update(const OledState *st, uint8_t *out_fb, int *out_screen, int *out_cursor, int *out_alert, int *out_bind_toggle, int *out_tp) {
+int sim_update(const OledState *st, uint8_t *out_fb, int *out_screen, int *out_cursor,
+               int *out_alert, int *out_bind_toggle, int *out_tp, int *out_imu_zero) {
     int8_t sel = -1;
     bool bind_tog = false;
-    g_sim_ui.update(*st, &sel, &bind_tog);
+    bool imu_zero = false;
+    g_sim_ui.update(*st, &sel, &bind_tog, &imu_zero);
     if (out_fb) memcpy(out_fb, g_sim_ui.framebuffer(), OledUi::FB_SIZE);
     if (out_screen) *out_screen = g_sim_ui.screen();
     if (out_cursor) *out_cursor = g_sim_ui.cursor();
     if (out_alert)  *out_alert  = g_sim_ui.alertShowing() ? 1 : 0;
     if (out_bind_toggle) *out_bind_toggle = bind_tog ? 1 : 0;
     if (out_tp) *out_tp = g_sim_ui.telemPage();
+    if (out_imu_zero) *out_imu_zero = imu_zero ? 1 : 0;
     return static_cast<int>(sel);
 }
 }
