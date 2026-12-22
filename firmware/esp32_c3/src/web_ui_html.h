@@ -408,7 +408,7 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
       <div><label>Channel</label><select id="mxCh"></select></div>
       <div><label>Source</label><select id="mxSrc"></select></div>
       <div><label>Mode</label><select id="mxOp"><option value="0">+ ADD</option><option value="1">× MULT</option><option value="2">= REPL</option></select></div>
-      <div><label>Switch Gate</label><select id="mxGate"><option value="0">ALWAYS</option><option value="1">SW ON</option><option value="2">SW OFF</option></select></div>
+      <div><label>Switch Gate</label><select id="mxGate"><option value="0">ALWAYS</option><option value="1">SW ON</option><option value="2">SW OFF</option><option value="3">TRG ENGAGED</option></select></div>
     </div>
     <div style="margin-top:12px">
       <label>Weight: <b id="mxWtLbl">100%</b> (negative = reverse)</label>
@@ -441,11 +441,12 @@ nav button.active{background:#0f2338;border-color:#0369a1;color:#bae6fd}
 <script>
 const SRCS = [
   'NONE','ST','TH','TR','FN','SW','MAX',
-  'IMU_ROLL (tilt)','IMU_PITCH (tilt)','IMU_YAW_R (turn)','IMU_GX','IMU_GY','IMU_GZ'
+  'IMU_ROLL (tilt)','IMU_PITCH (tilt)','IMU_YAW_R (turn)','IMU_GX','IMU_GY','IMU_GZ',
+  'MC3_FWD (70/30)'
 ];
-const SRC_SHORT = ['NONE','ST','TH','TR','FN','SW','MAX','ROLL','PTCH','YAWR','GYRX','GYRY','GYRZ'];
+const SRC_SHORT = ['NONE','ST','TH','TR','FN','SW','MAX','ROLL','PTCH','YAWR','GYRX','GYRY','GYRZ','MC3F'];
 const OPS   = ['+','×','='];
-const GATES = ['ALWAYS','SW=ON','SW=OFF'];
+const GATES = ['ALWAYS','SW=ON','SW=OFF','TRG'];
 const MODS  = [
   { id:0, title:'None (Disabled / Scanner Only)', desc:'CYRF6936 held in reset. 8 ch bench preview, full ~8.3 kHz telemetry.' },
   { id:1, title:'Traxxas CYRF6936 (Internal)',    desc:'TQ1 = 4 ch, TQ2/TQi = 6 ch. ACK-paced sync of Cal + Mixes. Bind via WebUI or OLED.' },
@@ -609,6 +610,7 @@ function gateActive(gate){
   if(!STATE) return true;
   if(gate===1) return STATE.btns[0]===1;
   if(gate===2) return STATE.btns[0]===0;
+  if(gate===3) return STATE.ch_norm && Math.abs(STATE.raw[1]-751)>40;
   return true;
 }
 function renderMixList(){

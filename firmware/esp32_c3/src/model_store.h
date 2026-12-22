@@ -32,7 +32,8 @@ enum MixSrc : uint8_t {
     SRC_MPU_GX = 10,
     SRC_MPU_GY = 11,
     SRC_MPU_GZ = 12,
-    SRC_COUNT  = 13,
+    SRC_MC3_FWD = 13, // 70/30 trigger -> full-strength rev, hover deadband, smooth fwd ramp
+    SRC_COUNT  = 14,
 };
 
 enum ModelModule : uint8_t {
@@ -51,6 +52,7 @@ enum MixGate : uint8_t {
     GATE_ALWAYS   = 0,
     GATE_SW_ON    = 1,
     GATE_SW_OFF   = 2,
+    GATE_TRG_ENG  = 3, // MC3 trigger engaged (light pull >5% or rev push <-8%)
 };
 
 struct InputCal {
@@ -173,7 +175,7 @@ private:
     static int16_t applyExpo(int16_t x, int8_t expo);
     static int16_t mapLinear(uint16_t raw, const InputCal &c);
     int16_t mapThrottle(uint16_t raw, bool fresh, bool &safe);
-    bool gateOpen(uint8_t gate, const TqiInput &in) const;
+    bool gateOpen(uint8_t gate, const TqiInput &in, int16_t th_norm) const;
 
     static bool writeAtomic(const char *path, const String &content);
     bool loadRadio();

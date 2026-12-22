@@ -120,7 +120,7 @@ void parseMixes(const String &s, int start, int end, ModelConfig &m) {
         if (getIntIn(s, "offset", obj_s, obj_e, v)) ml.offset = static_cast<int8_t>(clamp16(v, -100, 100));
         if (getIntIn(s, "expo", obj_s, obj_e, v))   ml.expo   = static_cast<int8_t>(clamp16(v, -100, 100));
         if (getIntIn(s, "op", obj_s, obj_e, v))     ml.op     = static_cast<uint8_t>(clamp16(v, 0, OP_REPLACE));
-        if (getIntIn(s, "gate", obj_s, obj_e, v))   ml.gate   = static_cast<uint8_t>(clamp16(v, 0, GATE_SW_OFF));
+        if (getIntIn(s, "gate", obj_s, obj_e, v))   ml.gate   = static_cast<uint8_t>(clamp16(v, 0, GATE_TRG_ENG));
         getStrIn(s, "name", obj_s, obj_e, ml.name, sizeof(ml.name));
         m.mix_count++;
         p = obj_e + 1;
@@ -456,15 +456,19 @@ void ModelStore::seedDefaultModels() {
         setMixLine(m, 4, SRC_MPU_X, 50, 0, 10, OP_ADD, GATE_ALWAYS, "ImuRoll");
     }
 
-    // Slot 3: ELRS Quad (DJI Motion-Controller style, AETR, Loiter / PosHold, 70/30 trigger)
-    //   CH1 Roll (A)     : IMU_ROLL (+100%, 30% expo) + ST (+35%, coordinated bank)
-    //   CH2 Pitch (E)    : IMU_PITCH (+100%, 30% expo -> tilt nose to fly fwd/back)
-    //   CH3 Throttle (T) : TH trigger (+100%, 20% expo, 70/30 -> pull = more throttle,
-    //                      rest = 1500 us hover, push = descend/low)
-    //   CH4 Yaw (R)      : IMU_YAW_R (+100%, drift-free!) + ST (+75%)
+    // Slot 3: ELRS Quad (DJI Motion Controller 3 style, AETR, 70/30 trigger, no strafe)
+    //   Trigger zones (TH 70/30):
+    //     [ -100% ..  -8% ] : reverse/brake ramped smoothly 0 -> -100% (full strength!)
+    //     [   -8% ..  +5% ] : neutral / turning locked (no accidental drift or spin)
+    //     [   +5% .. +25% ] : light pull = look/turn ONLY (hovering in place, MC3_FWD=0)
+    //     [  +25% .. +100%] : pull past 25% = fly forward ramped smoothly 0 -> +100%
+    //   CH1 Roll (A)     : IMU_ROLL (+35%, TRG_ENG) — subtle coordinated bank into turns
+    //   CH2 Pitch (E)    : MC3_FWD (+100%, 20% expo) — forward/hover/reverse from 70/30 trigger
+    //   CH3 Throttle (T) : ST wheel (+100%, 25% expo) — altitude climb/descend (hover @ center)
+    //   CH4 Yaw (R)      : IMU_YAW_R (+100%) + IMU_ROLL (+60%), gated by TRG_ENG
     //   CH5 Arm          : ROCKER switch
     //   CH6 Flight Mode  : FN knob
-    //   CH7 Aux / Gimbal : TR trim knob
+    //   CH7 Gimbal Pitch : IMU_PITCH (+100%, 20% expo)
     {
         ModelConfig &m = _cfg.models[2];
         m.used            = 1;
@@ -473,15 +477,14 @@ void ModelStore::seedDefaultModels() {
         m.crsf_baud_idx   = 2;   // 921600 baud
         m.crsf_rate_hz    = 500; // 500 Hz
         m.crsf_phase_lock = 1;
-        setMixLine(m, 0, SRC_MPU_X, 100, 0, 30, OP_ADD, GATE_ALWAYS, "BankTilt");
-        setMixLine(m, 0, SRC_ST,     35, 0, 25, OP_ADD, GATE_ALWAYS, "CoordRoll");
-        setMixLine(m, 1, SRC_MPU_Y, 100, 0, 30, OP_ADD, GATE_ALWAYS, "PitchTilt");
-        setMixLine(m, 2, SRC_TH,    100, 0, 20, OP_ADD, GATE_ALWAYS, "Thr70/30");
-        setMixLine(m, 3, SRC_MPU_Z, 100, 0, 35, OP_ADD, GATE_ALWAYS, "YawPan");
-        setMixLine(m, 3, SRC_ST,     75, 0, 30, OP_ADD, GATE_ALWAYS, "WheelYaw");
-        setMixLine(m, 4, SRC_SW,    100, 0,  0, OP_ADD, GATE_ALWAYS, "Arm");
-        setMixLine(m, 5, SRC_FN,    100, 0,  0, OP_ADD, GATE_ALWAYS, "FltMode");
-        setMixLine(m, 6, SRC_TR,    100, 0,  0, OP_ADD, GATE_ALWAYS, "AuxTrim");
+        setMixLine(m, 0, SRC_MPU_X,  35, 0, 25, OP_ADD, GATE_TRG_ENG, "CoordBank");
+        setMixLine(m, 1, SRC_MC3_FWD,100, 0, 20, OP_ADD, GATE_ALWAYS,  "MC3Speed");
+        setMixLine(m, 2, SRC_ST,    100, 0, 25, OP_ADD, GATE_ALWAYS,  "Altitude");
+        setMixLine(m, 3, SRC_MPU_Z, 100, 0, 30, OP_ADD, GATE_TRG_ENG, "YawPan");
+        setMixLine(m, 3, SRC_MPU_X,  60, 0, 25, OP_ADD, GATE_TRG_ENG, "TiltTurn");
+        setMixLine(m, 4, SRC_SW,    100, 0,  0, OP_ADD, GATE_ALWAYS,  "Arm");
+        setMixLine(m, 5, SRC_FN,    100, 0,  0, OP_ADD, GATE_ALWAYS,  "FltMode");
+        setMixLine(m, 6, SRC_MPU_Y, 100, 0, 20, OP_ADD, GATE_ALWAYS,  "GimbalP");
     }
 
     _cfg.active_model = 0;
@@ -673,13 +676,27 @@ int16_t ModelStore::mapThrottle(uint16_t raw, bool fresh, bool &safe) {
     }
 }
 
-bool ModelStore::gateOpen(uint8_t gate, const TqiInput &in) const {
+bool ModelStore::gateOpen(uint8_t gate, const TqiInput &in, int16_t th_norm) const {
     switch (gate) {
-        case GATE_ALWAYS: return true;
-        case GATE_SW_ON:  return in.rocker;
-        case GATE_SW_OFF: return !in.rocker;
-        default:          return true;
+        case GATE_ALWAYS:  return true;
+        case GATE_SW_ON:   return in.rocker;
+        case GATE_SW_OFF:  return !in.rocker;
+        case GATE_TRG_ENG: return (th_norm > 50 || th_norm < -80);
+        default:           return true;
     }
+}
+
+static int16_t mapMc3Trigger(int16_t th_norm) {
+    // Sizeable hover / look-around deadband: [-80 .. +250] -> 0
+    // Full-strength reverse ramp:           [-1000 .. -80] -> [-1000 .. 0]
+    // Smooth forward flight ramp:           [+250 .. +1000] -> [0 .. +1000]
+    if (th_norm > 250) {
+        return clamp16(((int32_t)(th_norm - 250) * 1000L) / 750L, 0, 1000);
+    }
+    if (th_norm < -80) {
+        return clamp16(((int32_t)(th_norm + 80) * 1000L) / 920L, -1000, 0);
+    }
+    return 0;
 }
 
 void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out, const int16_t mpu_in[6]) {
@@ -699,6 +716,7 @@ void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out, con
     for (uint8_t i = 0; i < 6; ++i) {
         out.src_norm[SRC_MPU_X + i] = mpu_in ? mpu_in[i] : 0;
     }
+    out.src_norm[SRC_MC3_FWD] = thr_safe ? mapMc3Trigger(out.src_norm[SRC_TH]) : 0;
 
     out.thr_mode = _thr_mode;
     out.thr_safe = thr_safe;
@@ -713,7 +731,7 @@ void ModelStore::evaluate(const TqiInput &in, bool fresh, MixerOutputs &out, con
         for (uint8_t i = 0; i < count; ++i) {
             const MixLine &ml = m.mixes[i];
             if (ml.ch >= out.max_ch || ml.src >= SRC_COUNT) continue;
-            if (!gateOpen(ml.gate, in)) continue;
+            if (!gateOpen(ml.gate, in, out.src_norm[SRC_TH])) continue;
 
             int16_t s = applyExpo(out.src_norm[ml.src], ml.expo);
             int32_t val = (static_cast<int32_t>(s) * ml.weight) / 100L + static_cast<int32_t>(ml.offset) * 10L;

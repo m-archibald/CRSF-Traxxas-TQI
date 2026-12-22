@@ -580,7 +580,7 @@ void TqiWebUi::handleMixSave() {
     jsonGetStr(body, "name", name, sizeof(name));
 
     if (ch < 0 || ch >= NUM_OUTPUT_CH || src < 0 || src >= SRC_COUNT ||
-        op < 0 || op > OP_REPLACE || gate < 0 || gate > GATE_SW_OFF ||
+        op < 0 || op > OP_REPLACE || gate < 0 || gate > GATE_TRG_ENG ||
         wt < -100 || wt > 100 || off < -100 || off > 100 || expo < -100 || expo > 100) {
         return sendJsonErr(400, "Mix value out of range");
     }
